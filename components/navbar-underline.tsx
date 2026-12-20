@@ -3,8 +3,9 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { CalendarCheck, Menu, X } from "lucide-react";
+import { Menu, X } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { BrandMark } from "@/components/brand-mark";
 
 const LINKS = [
   { label: "Home", href: "/#home", section: "home" },
@@ -45,11 +46,11 @@ export function NavbarUnderline() {
   return (
     <header className="sticky top-4 z-50 mx-auto w-full max-w-5xl px-4">
       <nav className="flex items-center justify-between rounded-2xl border border-white/10 bg-neutral-900/80 px-4 py-3 backdrop-blur-md">
-        <Link href="/" className="flex items-center gap-2 font-semibold">
-          <span className="grid size-7 place-items-center rounded-lg bg-violet-500 text-neutral-950">
-            <CalendarCheck className="size-4" />
+        <Link href="/" className="flex items-center gap-2 font-bold tracking-tight">
+          <BrandMark className="size-8 shrink-0" />
+          <span style={{ fontFamily: "var(--font-display)" }}>
+            Bunk<span className="text-violet-300">Wise</span>
           </span>
-          BunkWise
         </Link>
 
         <ul className="hidden items-center gap-6 md:flex">
