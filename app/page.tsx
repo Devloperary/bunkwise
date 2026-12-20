@@ -1,7 +1,8 @@
 import Link from "next/link";
 import { CalendarDays, Calculator, CheckSquare, Share2, ShieldCheck, Sparkles, Table2 } from "lucide-react";
 import { HeroDemo } from "@/components/landing/hero-demo";
-import { ReminderBanner, ReminderCard } from "@/components/dashboard/reminder";
+import { InView } from "@/components/landing/in-view";
+import { CalendarArt, MarkArt, TimetableArt } from "@/components/landing/step-art";
 
 const FEATURES = [
   { icon: Sparkles, title: "Reads your calendar", body: "Upload the college calendar PDF. Holidays, exams, breaks and swapped Saturdays are picked up for you." },
@@ -10,21 +11,21 @@ const FEATURES = [
   { icon: CalendarDays, title: "Bunk planner", body: "Pick a day off and see the effect on every subject before you take it." },
   { icon: CheckSquare, title: "One-tap tracking", body: "Mark present, absent or cancelled after class. Missed a few days? Go back and fill them in." },
   { icon: Share2, title: "Share with your class", body: "One person sets it up and exports a file. Classmates import it in seconds." },
-  { icon: ShieldCheck, title: "No login", body: "Attendance data stays in your browser. Uploads are read once and not stored." },
+  { icon: ShieldCheck, title: "No login", body: "Attendance data stays in your browser. Files are sent to Google Gemini to be read. BunkWise doesn't keep a copy." },
 ];
 
 const STEPS = [
-  { title: "Upload the academic calendar", body: "PDF or photo. Check the dates it found and fix anything.", img: "https://picsum.photos/seed/bw-step1/800/500" },
-  { title: "Upload your timetable", body: "Add your batch (e.g. B2) so only your labs are counted.", img: "https://picsum.photos/seed/bw-step2/800/500" },
-  { title: "Enter today's numbers", body: "Copy attended / conducted from the college portal once. Then just tap after each class.", img: "https://picsum.photos/seed/bw-step3/800/500" },
+  { title: "Upload the academic calendar", body: "PDF or photo. Check the dates it found and fix anything.", Art: CalendarArt },
+  { title: "Upload your timetable", body: "Add your batch (e.g. B2) so only your labs are counted.", Art: TimetableArt },
+  { title: "Enter today's numbers", body: "Copy attended / conducted from the college portal once. Then just tap after each class.", Art: MarkArt },
 ];
 
 const FAQS = [
   { q: "How is the safe-to-skip number calculated?", a: "It counts every class left in the semester from your timetable, removes holidays, exams and breaks, applies swapped days, and works out how many you can miss while ending at or above your target." },
   { q: "My college counts a lab as 2 classes.", a: "In Setup, set that slot to count as ×2 (or ×3). Every calculation uses the weight." },
-  { q: "Is my data stored anywhere?", a: "Attendance and settings live in your browser's local storage. Uploaded files are sent once to be read and are not saved." },
+  { q: "Is my data stored anywhere?", a: "Attendance and settings live in your browser's local storage. Files are sent to Google Gemini to be read. BunkWise doesn't keep a copy." },
   { q: "What if the AI reads something wrong?", a: "Everything it extracts appears in editable lists. Fix, add or delete entries before using the dashboard." },
-  { q: "I switched phones. Can I move my data?", a: "Use Export on the setup page, then Import on the new device." },
+  { q: "I switched phones. Can I move my data?", a: "Use Full backup on the setup page, then Import on the new device." },
 ];
 
 export default function Home() {
@@ -72,8 +73,7 @@ export default function Home() {
         <div className="mt-10 grid gap-6 md:grid-cols-3">
           {STEPS.map((s, i) => (
             <div key={s.title} className="overflow-hidden rounded-2xl border border-white/10 bg-neutral-900/50">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={s.img} alt="" className="aspect-[8/5] w-full object-cover opacity-80" />
+              <InView><s.Art /></InView>
               <div className="p-5">
                 <span className="text-xs text-violet-400">Step {i + 1}</span>
                 <h3 className="mt-1 font-medium">{s.title}</h3>

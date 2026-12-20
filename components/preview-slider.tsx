@@ -105,7 +105,7 @@ export function PreviewSlider({
         onPointerEnter={() => setHover(true)} onPointerLeave={() => setHover(false)}
         onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
         onKeyDown={onKeyDown}
-        className="relative h-28 cursor-grab touch-none rounded-md outline-none focus-visible:ring-2 focus-visible:ring-violet-500/40 active:cursor-grabbing"
+        className="relative h-28 cursor-grab touch-pan-y rounded-md outline-none focus-visible:ring-2 focus-visible:ring-violet-500/40 active:cursor-grabbing"
       >
         {/* track */}
         <div className="absolute inset-x-0 top-[93px] h-1.5 rounded-full bg-neutral-800" />
@@ -139,7 +139,6 @@ export function PreviewSlider({
           >
             <AnimatePresence initial={false}>
               {stop && (
-                // eslint-disable-next-line @next/next/no-img-element
                 <motion.img
                   key={stop.img} src={stop.img} alt="" draggable={false}
                   className="absolute inset-[3px] rounded-full object-cover"
@@ -154,7 +153,7 @@ export function PreviewSlider({
 
         {/* white thumb dot */}
         <motion.div className="pointer-events-none absolute left-0 top-[90px]" style={{ x: sx }}>
-          <div className="-ml-1.5 size-3 rounded-full bg-white" />
+          <div className="-ml-1.5 size-3 rounded-full bg-neutral-950" />
         </motion.div>
       </div>
 

@@ -9,7 +9,9 @@ export const nowHHMM = () => {
 };
 
 export const unmarkedOn = (cal: CalendarData, slots: Slot[], log: LogMap, date = todayISO()) =>
-  slotsOn(cal, slots, date).filter((s) => !log[logKey(date, s.id)]);
+  cal.countedUpTo && date <= cal.countedUpTo
+    ? []
+    : slotsOn(cal, slots, date).filter((s) => !log[logKey(date, s.id)]);
 
 const esc = (s: string) => s.replace(/\\/g, "\\\\").replace(/[,;]/g, (m) => `\\${m}`).replace(/\n/g, "\\n");
 const fold = (line: string) => {
@@ -39,6 +41,7 @@ export function buildReminderIcs(opts: {
   if (hasCalendar(cal)) {
     const today = todayISO();
     let d = today > cal.semesterStart ? today : cal.semesterStart;
+    if (cal.countedUpTo && d <= cal.countedUpTo) d = addDays(cal.countedUpTo, 1);
     for (let i = 0; d <= cal.semesterEnd && i < 400; d = addDays(d, 1), i++) {
       const n = slotsOn(cal, slots, d).length;
       if (!n) continue;

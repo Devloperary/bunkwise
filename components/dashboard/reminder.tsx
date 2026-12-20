@@ -14,7 +14,9 @@ export function ReminderCard() {
   const reminder = useAttendance((s) => s.reminder);
   const setReminder = useAttendance((s) => s.setReminder);
   const { term, cal, slots } = useTermView();
-  const [perm, setPerm] = useState<Perm>("default");
+  const [perm, setPerm] = useState<Perm>(() =>
+    typeof Notification === "undefined" ? "unsupported" : Notification.permission,
+  );
   const [msg, setMsg] = useState("");
 
   const toggle = async () => {
@@ -53,7 +55,8 @@ export function ReminderCard() {
           role="switch" aria-checked={reminder.enabled} aria-label="Daily reminder" onClick={toggle}
           className={cn("relative h-6 w-11 rounded-full transition-colors", reminder.enabled ? "bg-violet-500" : "bg-neutral-700")}
         >
-          <span className={cn("absolute top-0.5 size-5 rounded-full bg-white transition-all", reminder.enabled ? "left-[22px]" : "left-0.5")} />
+          <span className={cn("absolute top-0.5 size-5 rounded-full transition-all",
+            reminder.enabled ? "left-[22px] bg-neutral-950" : "left-0.5 bg-white")} />
         </button>
       </div>
 

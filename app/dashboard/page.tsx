@@ -1,6 +1,6 @@
 "use client";
 import Link from "next/link";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { useAttendance } from "@/lib/store";
 import { useHydrated } from "@/lib/use-hydrated";
 import { useTermView } from "@/lib/use-term-view";
@@ -8,10 +8,11 @@ import {
   computeStats,
   hasCalendar,
   remainingWeights,
+  slotsOn,
   teachingDaysLeft,
   upcomingBreaks,
 } from "@/lib/attendance";
-import { formatDate, todayISO } from "@/lib/dates";
+import { addDays, formatDate, todayISO } from "@/lib/dates";
 import { TARGET_STOPS } from "@/lib/slider-stops";
 import { Card } from "@/components/ui";
 import { PreviewSlider } from "@/components/preview-slider";
@@ -26,9 +27,11 @@ export default function Dashboard() {
   const ready = useHydrated();
   const { term, cal, subjects, slots } = useTermView();
   const log = useAttendance((s) => s.log);
+  const rawSubjects = useAttendance((s) => s.subjects);
+  const [pastDate, setPastDate] = useState<string>();
   const target = useAttendance((s) => s.target);
   const setTarget = useAttendance((s) => s.setTarget);
-  const today = todayISO();
+  const today = ready ? todayISO() : "9999-12-31";
 
   const remaining = useMemo(
     () => remainingWeights(cal, slots, log, today),
@@ -72,10 +75,29 @@ export default function Dashboard() {
     { a: 0, c: 0, r: 0 },
   );
   const overall = computeStats(totals.a, totals.c, totals.r, target);
+  const ORDER = { danger: 0, lost: 1, warning: 2, safe: 3 } as const;
+  const ranked = subjects
+    .map((s) => ({ s, stats: computeStats(s.attended, s.conducted, remaining[s.id] ?? 0, target) }))
+    .sort((a, b) => ORDER[a.stats.status] - ORDER[b.stats.status] || a.stats.pct - b.stats.pct);
   const breaks = upcomingBreaks(
     cal,
     today < cal.semesterStart ? cal.semesterStart : today,
   ).filter((b) => b.from <= cal.semesterEnd);
+
+  const cutoffStart = cal.countedUpTo
+    ? addDays(cal.countedUpTo, 1)
+    : rawSubjects.filter((s) => s.termId === term.id).every((s) => s.attended === 0 && s.conducted === 0)
+      ? cal.semesterStart
+      : "";
+  let pastCount = 0;
+  let oldestPast = "";
+  if (cutoffStart) {
+    for (let d = cutoffStart; d < today; d = addDays(d, 1)) {
+      const unmarked = slotsOn(cal, slots, d).filter((s) => !log[`${d}|${s.id}`]);
+      if (unmarked.length && !oldestPast) oldestPast = d;
+      pastCount += unmarked.length;
+    }
+  }
 
   return (
     <main className="mx-auto max-w-5xl space-y-6 px-4 py-12">
@@ -110,6 +132,17 @@ export default function Dashboard() {
         </Card>
       ) : (
         <>
+          {pastCount > 0 && (
+            <Card className="flex flex-wrap items-center justify-between gap-3">
+              <p className="text-sm">{pastCount} past {pastCount === 1 ? "class" : "classes"} unmarked</p>
+              <button
+                className="rounded-lg border border-amber-500/30 px-3 py-1.5 text-sm text-amber-300 hover:bg-amber-500/10"
+                onClick={() => setPastDate(oldestPast)}
+              >
+                Open oldest day
+              </button>
+            </Card>
+          )}
           <div className="grid gap-4 md:grid-cols-3">
             <Card>
               <p className="text-sm text-neutral-400">Overall · {term.name}</p>
@@ -144,62 +177,36 @@ export default function Dashboard() {
           </div>
 
           <div className="grid gap-4 md:grid-cols-2">
-            <TodayPanel key={term.id} />
+            <TodayPanel key={`${term.id}-${pastDate ?? ""}`} initialDate={pastDate} />
             <BunkPlanner key={`bp-${term.id}`} remaining={remaining} />
           </div>
 
           <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {subjects.map((s) => (
-              <SubjectCard
-                key={s.id}
-                subject={s}
-                target={target}
-                stats={computeStats(
-                  s.attended,
-                  s.conducted,
-                  remaining[s.id] ?? 0,
-                  target,
-                )}
-              />
+            {ranked.map(({ s, stats }) => (
+              <SubjectCard key={s.id} subject={s} target={target} stats={stats} />
             ))}
           </section>
 
-          {breaks.length > 0 && (
-            <Card>
-              <div className="grid gap-4 md:grid-cols-2">
-                <ReminderCard />
-                {breaks.length > 0 && (
-                  <Card>
-                    <h2 className="mb-3 font-semibold">Coming up</h2>
-                    <ul className="space-y-1 text-sm">
-                      {breaks.map((b, i) => (
-                        <li key={b.from + i} className="flex justify-between">
-                          <span>{b.name}</span>
-                          <span className="text-neutral-400">
-                            {b.from === b.to
-                              ? formatDate(b.from)
-                              : `${formatDate(b.from)} → ${formatDate(b.to)}`}
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
-                  </Card>
-                )}
-              </div>
-              <ul className="space-y-1 text-sm">
-                {breaks.map((b, i) => (
-                  <li key={b.from + i} className="flex justify-between">
-                    <span>{b.name}</span>
-                    <span className="text-neutral-400">
-                      {b.from === b.to
-                        ? formatDate(b.from)
-                        : `${formatDate(b.from)} → ${formatDate(b.to)}`}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            </Card>
-          )}
+          <div className="grid gap-4 md:grid-cols-2">
+            <ReminderCard />
+            {breaks.length > 0 && (
+              <Card>
+                <h2 className="mb-3 font-semibold">Coming up</h2>
+                <ul className="space-y-1 text-sm">
+                  {breaks.map((b, i) => (
+                    <li key={b.from + i} className="flex justify-between">
+                      <span>{b.name}</span>
+                      <span className="text-neutral-400">
+                        {b.from === b.to
+                          ? formatDate(b.from)
+                          : `${formatDate(b.from)} → ${formatDate(b.to)}`}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </Card>
+            )}
+          </div>
         </>
       )}
     </main>

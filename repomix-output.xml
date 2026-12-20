@@ -1,0 +1,3201 @@
+This file is a merged representation of a subset of the codebase, containing specifically included files, combined into a single document by Repomix.
+
+<file_summary>
+This section contains a summary of this file.
+
+<purpose>
+This file contains a packed representation of a subset of the repository's contents that is considered the most important context.
+It is designed to be easily consumable by AI systems for analysis, code review,
+or other automated processes.
+</purpose>
+
+<file_format>
+The content is organized as follows:
+1. This summary section
+2. Repository information
+3. Directory structure
+4. Repository files (if enabled)
+5. Multiple file entries, each consisting of:
+  - File path as an attribute
+  - Full contents of the file
+</file_format>
+
+<usage_guidelines>
+- This file should be treated as read-only. Any changes should be made to the
+  original repository files, not this packed version.
+- When processing this file, use the file path to distinguish
+  between different files in the repository.
+- Be aware that this file may contain sensitive information. Handle it with
+  the same level of security as you would the original repository.
+</usage_guidelines>
+
+<notes>
+- Some files may have been excluded based on .gitignore rules and Repomix's configuration
+- Binary files are not included in this packed representation. Please refer to the Repository Structure section for a complete list of file paths, including binary files
+- Only files matching these patterns are included: app/**, components/**, lib/**, package.json, next.config.ts
+- Files matching patterns in .gitignore are excluded
+- Files matching default ignore patterns are excluded
+- Files are sorted by Git change count (files with more changes are at the bottom)
+</notes>
+
+</file_summary>
+
+<directory_structure>
+app/
+  api/
+    parse/
+      route.ts
+  dashboard/
+    page.tsx
+  setup/
+    page.tsx
+  favicon.ico
+  globals.css
+  layout.tsx
+  page.tsx
+components/
+  dashboard/
+    bunk-planner.tsx
+    reminder.tsx
+    subject-card.tsx
+    today-panel.tsx
+  landing/
+    hero-demo.tsx
+  setup/
+    baseline-editor.tsx
+    calendar-editor.tsx
+    file-drop.tsx
+    share-bar.tsx
+    slot-dialog.tsx
+    timetable-editor.tsx
+    timetable-grid.tsx
+  navbar-underline.tsx
+  preview-slider.tsx
+  reminder-watcher.tsx
+  term-tabs.tsx
+  ui.tsx
+lib/
+  attendance.ts
+  colors.ts
+  dates.ts
+  normalize.ts
+  reminder.ts
+  slider-stops.ts
+  store.ts
+  terms.ts
+  types.ts
+  use-hydrated.ts
+  use-term-view.ts
+  utils.ts
+next.config.ts
+package.json
+</directory_structure>
+
+<files>
+This section contains the contents of the repository's files.
+
+<file path="app/api/parse/route.ts">
+import { NextResponse } from "next/server";
+
+export const maxDuration = 60;
+
+// ─── Config ────────────────────────────────────────────────────────────────
+const API_KEY = process.env.GEMINI_API_KEY;
+const MODEL = process.env.GEMINI_MODEL ?? "gemini-3.6-flash";
+const ENDPOINT = `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`;
+const MAX_BYTES = 4 * 1024 * 1024; // Vercel caps request bodies at ~4.5 MB
+const ALLOWED = ["application/pdf", "image/png", "image/jpeg", "image/webp"];
+
+// ─── Basic per-IP rate limit (no login = public endpoint) ─────────────────
+const hits = new Map<string, number[]>();
+function rateLimited(ip: string, limit = 8, windowMs = 10 * 60_000) {
+  const now = Date.now();
+  const recent = (hits.get(ip) ?? []).filter((t) => now - t < windowMs);
+  recent.push(now);
+  hits.set(ip, recent);
+  return recent.length > limit;
+}
+
+// ─── Shared schema pieces ─────────────────────────────────────────────────
+const DATE = { type: "STRING", description: "Date as YYYY-MM-DD" };
+const WEEKDAY = { type: "INTEGER", description: "0=Sunday, 1=Monday ... 6=Saturday" };
+
+// ─── Calendar schema (supports a full academic year with many semesters) ──
+const calendarSchema = {
+  type: "OBJECT",
+  properties: {
+    terms: {
+      type: "ARRAY",
+      description: "Every semester/term in the calendar, in date order",
+      items: {
+        type: "OBJECT",
+        properties: {
+          name: { type: "STRING", description: 'e.g. "Odd Semester 2026-27" or "Semester III"' },
+          start: { ...DATE, description: "First day of classes for this term, YYYY-MM-DD" },
+          end: { ...DATE, description: "Last instructional day before this term's end-semester exams, YYYY-MM-DD" },
+        },
+        required: ["name", "start", "end"],
+      },
+    },
+    holidays: {
+      type: "ARRAY",
+      items: {
+        type: "OBJECT",
+        properties: { date: DATE, name: { type: "STRING" } },
+        required: ["date", "name"],
+      },
+    },
+    noClassRanges: {
+      type: "ARRAY",
+      items: {
+        type: "OBJECT",
+        properties: { from: DATE, to: DATE, name: { type: "STRING" } },
+        required: ["from", "to", "name"],
+      },
+    },
+    dayOverrides: {
+      type: "ARRAY",
+      items: {
+        type: "OBJECT",
+        properties: { date: DATE, followsDay: WEEKDAY, note: { type: "STRING" } },
+        required: ["date", "followsDay"],
+      },
+    },
+  },
+  required: ["terms", "holidays", "noClassRanges", "dayOverrides"],
+};
+
+// ─── Timetable schema ─────────────────────────────────────────────────────
+const timetableSchema = {
+  type: "OBJECT",
+  properties: {
+    subjects: {
+      type: "ARRAY",
+      items: {
+        type: "OBJECT",
+        properties: { name: { type: "STRING" }, code: { type: "STRING" } },
+        required: ["name"],
+      },
+    },
+    slots: {
+      type: "ARRAY",
+      items: {
+        type: "OBJECT",
+        properties: {
+          subject: { type: "STRING", description: "Must exactly match one of subjects[].name" },
+          day: WEEKDAY,
+          start: { type: "STRING", description: "24-hour HH:MM" },
+          end: { type: "STRING", description: "24-hour HH:MM" },
+          kind: { type: "STRING", enum: ["lecture", "lab", "tutorial"] },
+        },
+        required: ["subject", "day", "start", "end", "kind"],
+      },
+    },
+  },
+  required: ["subjects", "slots"],
+};
+
+// ─── Prompts ──────────────────────────────────────────────────────────────
+const calendarPrompt = (today: string, note: string) => `Read this college academic calendar and return it as JSON.
+Today's date is ${today}.
+- terms: EVERY semester/term the calendar covers, in date order. If it covers a whole academic year, return each semester separately (e.g. odd semester Jul–Nov and even semester Jan–May). Do not merge them.
+  start = first day of classes for that term; end = last instructional day before that term's end-semester exams.
+- holidays: single days with no classes, across all terms (public or college holidays).
+- noClassRanges: mid-sem and end-sem exams, the break between semesters (winter/summer vacation), fests, study leave, or any multi-day stretch without regular classes.
+- dayOverrides: days that follow another weekday's timetable (e.g. "Saturday — Monday timetable"). followsDay: 0=Sunday ... 6=Saturday.
+- Use YYYY-MM-DD. If a year is missing, infer it from the term (an academic year usually spans two calendar years).
+- If the calendar covers several programmes or years of study, keep only what applies to the student below; if unclear, keep common entries.
+Student note: ${note || "none"}`;
+
+const timetablePrompt = (note: string) => `Read this weekly class timetable and return it as JSON.
+- subjects: one entry per distinct course. Use the full course name when a legend maps codes to names; put the code in "code".
+- slots: one entry per class. day: 0=Sunday ... 6=Saturday. Times in 24-hour HH:MM.
+- A lab spanning consecutive periods is ONE slot covering the full time, kind "lab".
+- Skip breaks, lunch, library and free periods.
+- If classes are split by batch/section, keep only the student's batch from the note; if no note, keep all.
+Student note: ${note || "none"}`;
+
+// ─── Gemini response shape ────────────────────────────────────────────────
+interface GeminiResponse {
+  candidates?: { content?: { parts?: { text?: string }[] }; finishReason?: string }[];
+  promptFeedback?: { blockReason?: string };
+  error?: { message?: string };
+}
+
+// ─── Route handler ────────────────────────────────────────────────────────
+export async function POST(req: Request) {
+  if (!API_KEY) {
+    return NextResponse.json({ error: "Server is missing GEMINI_API_KEY." }, { status: 500 });
+  }
+
+  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "local";
+  if (rateLimited(ip)) {
+    return NextResponse.json({ error: "Too many uploads. Try again in a few minutes." }, { status: 429 });
+  }
+
+  const form = await req.formData();
+  const file = form.get("file");
+  const kind = form.get("kind");
+  const note = String(form.get("note") ?? "").slice(0, 300);
+
+  if (!(file instanceof File)) {
+    return NextResponse.json({ error: "No file uploaded." }, { status: 400 });
+  }
+  if (kind !== "calendar" && kind !== "timetable") {
+    return NextResponse.json({ error: "Bad request." }, { status: 400 });
+  }
+  if (file.size > MAX_BYTES) {
+    return NextResponse.json({ error: "File is larger than 4 MB. Try a compressed PDF or a photo." }, { status: 413 });
+  }
+  if (!ALLOWED.includes(file.type)) {
+    return NextResponse.json({ error: "Upload a PDF, PNG, JPG or WebP." }, { status: 415 });
+  }
+
+  const data = Buffer.from(await file.arrayBuffer()).toString("base64");
+  const prompt =
+    kind === "calendar"
+      ? calendarPrompt(new Date().toISOString().slice(0, 10), note)
+      : timetablePrompt(note);
+
+  try {
+    const res = await fetch(ENDPOINT, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-goog-api-key": API_KEY },
+      body: JSON.stringify({
+        contents: [
+          {
+            role: "user",
+            // File first, instructions after it
+            parts: [{ inlineData: { mimeType: file.type, data } }, { text: prompt }],
+          },
+        ],
+        generationConfig: {
+          temperature: 0,
+          responseMimeType: "application/json",
+          responseSchema: kind === "calendar" ? calendarSchema : timetableSchema,
+        },
+      }),
+    });
+
+    const json = (await res.json()) as GeminiResponse;
+
+    if (!res.ok) {
+      console.error("Gemini error", res.status, json.error?.message);
+      return NextResponse.json({ error: `AI service error (${res.status})` }, { status: 502 });
+    }
+    if (json.promptFeedback?.blockReason) {
+      return NextResponse.json({ error: "The file was rejected by the AI service." }, { status: 422 });
+    }
+
+    const text = json.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
+    if (!text) {
+      return NextResponse.json({ error: "Couldn't read that file. Try a clearer scan." }, { status: 422 });
+    }
+
+    return NextResponse.json({ data: JSON.parse(text) });
+  } catch (err) {
+    console.error(err);
+    return NextResponse.json(
+      { error: "Couldn't read that file. Try again or enter details manually." },
+      { status: 502 },
+    );
+  }
+}
+</file>
+
+<file path="app/dashboard/page.tsx">
+"use client";
+import Link from "next/link";
+import { useMemo } from "react";
+import { useAttendance } from "@/lib/store";
+import { useHydrated } from "@/lib/use-hydrated";
+import { useTermView } from "@/lib/use-term-view";
+import {
+  computeStats,
+  hasCalendar,
+  remainingWeights,
+  teachingDaysLeft,
+  upcomingBreaks,
+} from "@/lib/attendance";
+import { formatDate, todayISO } from "@/lib/dates";
+import { TARGET_STOPS } from "@/lib/slider-stops";
+import { Card } from "@/components/ui";
+import { PreviewSlider } from "@/components/preview-slider";
+import { TermTabs } from "@/components/term-tabs";
+import { TodayPanel } from "@/components/dashboard/today-panel";
+import { SubjectCard } from "@/components/dashboard/subject-card";
+import { BunkPlanner } from "@/components/dashboard/bunk-planner";
+import { ReminderBanner, ReminderCard } from "@/components/dashboard/reminder";
+import { cn } from "@/lib/utils";
+
+export default function Dashboard() {
+  const ready = useHydrated();
+  const { term, cal, subjects, slots } = useTermView();
+  const log = useAttendance((s) => s.log);
+  const target = useAttendance((s) => s.target);
+  const setTarget = useAttendance((s) => s.setTarget);
+  const today = todayISO();
+
+  const remaining = useMemo(
+    () => remainingWeights(cal, slots, log, today),
+    [cal, slots, log, today],
+  );
+
+  if (!ready)
+    return (
+      <main className="mx-auto max-w-5xl px-4 py-16 text-neutral-500">
+        Loading…
+      </main>
+    );
+
+  if (!term) {
+    return (
+      <main className="mx-auto max-w-xl px-4 py-24 text-center">
+        <h1 className="text-2xl font-semibold">Nothing to calculate yet</h1>
+        <p className="mt-2 text-neutral-400">
+          Upload your academic calendar and timetable first.
+        </p>
+        <Link
+          href="/setup"
+          className="mt-6 inline-block rounded-lg bg-white px-4 py-2 text-sm font-medium text-neutral-900"
+        >
+          Go to setup
+        </Link>
+      </main>
+    );
+  }
+
+  const ready2 = hasCalendar(cal) && slots.length > 0;
+  const notStarted = term.start && today < term.start;
+  const ended = term.end && today > term.end;
+
+  const totals = subjects.reduce(
+    (t, s) => ({
+      a: t.a + s.attended,
+      c: t.c + s.conducted,
+      r: t.r + (remaining[s.id] ?? 0),
+    }),
+    { a: 0, c: 0, r: 0 },
+  );
+  const overall = computeStats(totals.a, totals.c, totals.r, target);
+  const breaks = upcomingBreaks(
+    cal,
+    today < cal.semesterStart ? cal.semesterStart : today,
+  ).filter((b) => b.from <= cal.semesterEnd);
+
+  return (
+    <main className="mx-auto max-w-5xl space-y-6 px-4 py-12">
+      <TermTabs />
+      <ReminderBanner />
+
+      {notStarted && (
+        <p className="rounded-xl border border-sky-500/30 bg-sky-500/10 px-4 py-2 text-sm text-sky-200">
+          {term.name} starts {formatDate(term.start)}. Numbers below cover the
+          whole semester ahead.
+        </p>
+      )}
+      {ended && (
+        <p className="rounded-xl border border-white/10 bg-white/5 px-4 py-2 text-sm text-neutral-300">
+          {term.name} ended on {formatDate(term.end)}. These are your final
+          numbers.
+        </p>
+      )}
+
+      {!ready2 ? (
+        <Card className="text-center">
+          <p className="font-medium">Finish setting up {term.name}</p>
+          <p className="mt-1 text-sm text-neutral-400">
+            It needs start and end dates and at least one class.
+          </p>
+          <Link
+            href="/setup"
+            className="mt-4 inline-block rounded-lg bg-white px-4 py-2 text-sm font-medium text-neutral-900"
+          >
+            Go to setup
+          </Link>
+        </Card>
+      ) : (
+        <>
+          <div className="grid gap-4 md:grid-cols-3">
+            <Card>
+              <p className="text-sm text-neutral-400">Overall · {term.name}</p>
+              <p
+                className={cn(
+                  "mt-1 font-mono text-4xl font-semibold",
+                  overall.pct >= target ? "text-emerald-400" : "text-red-400",
+                )}
+              >
+                {totals.c ? `${overall.pct.toFixed(1)}%` : "—"}
+              </p>
+              <p className="mt-1 text-xs text-neutral-500">
+                {totals.a}/{totals.c} classes attended
+              </p>
+            </Card>
+            <Card>
+              <p className="text-sm text-neutral-400">Semester left</p>
+              <p className="mt-1 font-mono text-4xl font-semibold">
+                {teachingDaysLeft(cal, slots, today)}
+              </p>
+              <p className="mt-1 text-xs text-neutral-500">
+                teaching days · ends {formatDate(cal.semesterEnd)}
+              </p>
+            </Card>
+            <Card>
+              <PreviewSlider
+                value={target}
+                onChange={setTarget}
+                stops={TARGET_STOPS}
+              />
+            </Card>
+          </div>
+
+          <div className="grid gap-4 md:grid-cols-2">
+            <TodayPanel key={term.id} />
+            <BunkPlanner key={`bp-${term.id}`} remaining={remaining} />
+          </div>
+
+          <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {subjects.map((s) => (
+              <SubjectCard
+                key={s.id}
+                subject={s}
+                target={target}
+                stats={computeStats(
+                  s.attended,
+                  s.conducted,
+                  remaining[s.id] ?? 0,
+                  target,
+                )}
+              />
+            ))}
+          </section>
+
+          {breaks.length > 0 && (
+            <Card>
+              <div className="grid gap-4 md:grid-cols-2">
+                <ReminderCard />
+                {breaks.length > 0 && (
+                  <Card>
+                    <h2 className="mb-3 font-semibold">Coming up</h2>
+                    <ul className="space-y-1 text-sm">
+                      {breaks.map((b, i) => (
+                        <li key={b.from + i} className="flex justify-between">
+                          <span>{b.name}</span>
+                          <span className="text-neutral-400">
+                            {b.from === b.to
+                              ? formatDate(b.from)
+                              : `${formatDate(b.from)} → ${formatDate(b.to)}`}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </Card>
+                )}
+              </div>
+              <ul className="space-y-1 text-sm">
+                {breaks.map((b, i) => (
+                  <li key={b.from + i} className="flex justify-between">
+                    <span>{b.name}</span>
+                    <span className="text-neutral-400">
+                      {b.from === b.to
+                        ? formatDate(b.from)
+                        : `${formatDate(b.from)} → ${formatDate(b.to)}`}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </Card>
+          )}
+        </>
+      )}
+    </main>
+  );
+}
+</file>
+
+<file path="app/setup/page.tsx">
+"use client";
+import Link from "next/link";
+import type { ReactNode } from "react";
+import { ArrowRight } from "lucide-react";
+import { useAttendance } from "@/lib/store";
+import { useHydrated } from "@/lib/use-hydrated";
+import { useTermView } from "@/lib/use-term-view";
+import { normalizeCalendar, normalizeTimetable } from "@/lib/normalize";
+import { TARGET_STOPS } from "@/lib/slider-stops";
+import { Card } from "@/components/ui";
+import { TermTabs } from "@/components/term-tabs";
+import { FileDrop } from "@/components/setup/file-drop";
+import { CalendarEditor } from "@/components/setup/calendar-editor";
+import { TimetableGrid } from "@/components/setup/timetable-grid";
+import { BaselineEditor } from "@/components/setup/baseline-editor";
+import { ShareBar } from "@/components/setup/share-bar";
+import { PreviewSlider } from "@/components/preview-slider";
+
+export default function SetupPage() {
+  const ready = useHydrated();
+  const applyParsedCalendar = useAttendance((s) => s.applyParsedCalendar);
+  const importTimetable = useAttendance((s) => s.importTimetable);
+  const target = useAttendance((s) => s.target);
+  const setTarget = useAttendance((s) => s.setTarget);
+  const { term } = useTermView();
+
+  if (!ready) return <main className="mx-auto max-w-5xl px-4 py-16 text-neutral-500">Loading…</main>;
+
+  return (
+    <main className="mx-auto max-w-5xl space-y-8 px-4 py-16">
+      <header className="space-y-3">
+        <h1 className="text-3xl font-semibold tracking-tight">Set up BunkWise</h1>
+        <p className="text-neutral-400">
+          Upload the academic calendar once for the whole year, then each semester&apos;s timetable when you get it.
+          Everything saves automatically on this device.
+        </p>
+        <ShareBar />
+      </header>
+
+      <Step n={1} title="Academic calendar" desc="One semester or the whole year. Every semester, holiday, exam and swapped day is picked up.">
+        <FileDrop kind="calendar" onParsed={(d) => applyParsedCalendar(normalizeCalendar(d))} />
+        <CalendarEditor />
+      </Step>
+
+      <Step n={2} title="Timetable" desc="Pick a semester, then upload its timetable or build it on the grid.">
+        <TermTabs allowAdd />
+        {term ? (
+          <>
+            <p className="text-xs text-neutral-500">Uploading replaces {term.name}&apos;s timetable.</p>
+            <FileDrop key={term.id} kind="timetable" onParsed={(d) => importTimetable(term.id, normalizeTimetable(d))} />
+            <TimetableGrid termId={term.id} />
+          </>
+        ) : (
+          <p className="text-sm text-neutral-500">Upload a calendar or add a semester first.</p>
+        )}
+      </Step>
+
+      <Step n={3} title={`Where you stand${term ? ` in ${term.name}` : ""}`}
+        desc="Copy attended / conducted from your college portal before marking today's classes. New semester? Leave 0 / 0.">
+        <div className="max-w-md">
+          <PreviewSlider value={target} onChange={setTarget} stops={TARGET_STOPS} />
+        </div>
+        <BaselineEditor />
+      </Step>
+
+      <div className="flex justify-end">
+        <Link href="/dashboard" className="inline-flex items-center gap-2 rounded-lg bg-white px-4 py-2 text-sm font-medium text-neutral-900 hover:bg-neutral-200">
+          Open dashboard <ArrowRight className="size-4" />
+        </Link>
+      </div>
+    </main>
+  );
+}
+
+function Step({ n, title, desc, children }: { n: number; title: string; desc: string; children: ReactNode }) {
+  return (
+    <Card className="space-y-5">
+      <div className="flex gap-3">
+        <span className="grid size-7 shrink-0 place-items-center rounded-full bg-violet-500 text-sm font-semibold">{n}</span>
+        <div>
+          <h2 className="font-semibold">{title}</h2>
+          <p className="text-sm text-neutral-400">{desc}</p>
+        </div>
+      </div>
+      {children}
+    </Card>
+  );
+}
+</file>
+
+<file path="components/dashboard/bunk-planner.tsx">
+"use client";
+import { useMemo, useState } from "react";
+import { Plus, X } from "lucide-react";
+import { useAttendance } from "@/lib/store";
+import { projectedPct, safeBunkDays, weightsOnDates } from "@/lib/attendance";
+import { formatDate, todayISO } from "@/lib/dates";
+import { Button, Card, field } from "@/components/ui";
+import { useTermView } from "@/lib/use-term-view";
+import { cn } from "@/lib/utils";
+
+export function BunkPlanner({ remaining }: { remaining: Record<string, number> }) {
+  const { cal, slots, subjects } = useTermView();
+  const log = useAttendance((s) => s.log);
+  const target = useAttendance((s) => s.target);
+  const today = todayISO();
+
+  const [dates, setDates] = useState<string[]>([]);
+  const [pick, setPick] = useState("");
+  const add = (d: string) => d && !dates.includes(d) && setDates([...dates, d].sort());
+
+  const skip = weightsOnDates(cal, slots, log, dates);
+  const rows = subjects
+    .filter((s) => skip[s.id])
+    .map((s) => {
+      const p = projectedPct(s.attended, s.conducted, remaining[s.id] ?? 0, skip[s.id]);
+      return { s, n: skip[s.id], p, ok: p >= target };
+    });
+  const allOk = rows.every((r) => r.ok);
+  const safeDays = useMemo(
+    () => safeBunkDays(cal, slots, log, subjects, target, today),
+    [cal, slots, log, subjects, target, today],
+  );
+
+  return (
+    <Card className="space-y-4">
+      <h2 className="font-semibold">Bunk planner</h2>
+
+      <div className="flex gap-2">
+        <input type="date" value={pick} min={today} max={cal.semesterEnd} onChange={(e) => setPick(e.target.value)} className={cn(field, "flex-1")} />
+        <Button variant="ghost" onClick={() => { add(pick); setPick(""); }} disabled={!pick}><Plus className="size-4" /> Add day</Button>
+      </div>
+
+      {dates.length > 0 && (
+        <div className="flex flex-wrap gap-2">
+          {dates.map((d) => (
+            <span key={d} className="flex items-center gap-1 rounded-full bg-violet-500/15 px-3 py-1 text-xs text-violet-200">
+              {formatDate(d)}
+              <button aria-label="Remove day" onClick={() => setDates(dates.filter((x) => x !== d))}><X className="size-3" /></button>
+            </span>
+          ))}
+        </div>
+      )}
+
+      {dates.length > 0 && (rows.length === 0 ? (
+        <p className="text-sm text-neutral-500">No classes on those days. Go ahead.</p>
+      ) : (
+        <div className="space-y-2">
+          <p className={cn("text-sm font-medium", allOk ? "text-emerald-400" : "text-red-400")}>
+            {allOk ? "Safe. Every subject stays at target." : "Risky. Some subjects drop below target."}
+          </p>
+          <ul className="space-y-1 text-sm">
+            {rows.map(({ s, n, p, ok }) => (
+              <li key={s.id} className="flex justify-between rounded-lg bg-white/[0.03] px-3 py-1.5">
+                <span>{s.name} <span className="text-neutral-500">(−{n})</span></span>
+                <span className={cn("font-mono", ok ? "text-emerald-400" : "text-red-400")}>{p.toFixed(1)}% at sem end</span>
+              </li>
+            ))}
+          </ul>
+          <p className="text-xs text-neutral-500">Assumes you attend every other remaining class.</p>
+        </div>
+      ))}
+
+      <div>
+        <p className="mb-2 text-xs uppercase tracking-wide text-neutral-500">Days you can skip on their own (next 3 weeks)</p>
+        {safeDays.length === 0 ? (
+          <p className="text-sm text-neutral-500">None right now. Time to attend.</p>
+        ) : (
+          <div className="flex flex-wrap gap-2">
+            {safeDays.map((d) => (
+              <button key={d.date} onClick={() => add(d.date)}
+                className="rounded-full border border-emerald-500/30 px-3 py-1 text-xs text-emerald-300 hover:bg-emerald-500/10">
+                {formatDate(d.date)} · {d.classes} {d.classes === 1 ? "class" : "classes"}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    </Card>
+  );
+}
+</file>
+
+<file path="components/dashboard/reminder.tsx">
+"use client";
+import { useEffect, useState } from "react";
+import { Bell, CalendarPlus } from "lucide-react";
+import { useAttendance } from "@/lib/store";
+import { useTermView } from "@/lib/use-term-view";
+import { buildReminderIcs, nowHHMM, unmarkedOn } from "@/lib/reminder";
+import { todayISO } from "@/lib/dates";
+import { Button, Card, field } from "@/components/ui";
+import { cn } from "@/lib/utils";
+
+type Perm = NotificationPermission | "unsupported";
+
+export function ReminderCard() {
+  const reminder = useAttendance((s) => s.reminder);
+  const setReminder = useAttendance((s) => s.setReminder);
+  const { term, cal, slots } = useTermView();
+  const [perm, setPerm] = useState<Perm>("default");
+  const [msg, setMsg] = useState("");
+
+  const toggle = async () => {
+    if (reminder.enabled) return setReminder({ enabled: false });
+    if (typeof Notification === "undefined") {
+      setPerm("unsupported");
+    } else {
+      const permission = Notification.permission === "default"
+        ? await Notification.requestPermission()
+        : Notification.permission;
+      setPerm(permission);
+    }
+    setReminder({ enabled: true });
+  };
+
+  const downloadIcs = () => {
+    const { ics, count } = buildReminderIcs({
+      cal, slots, time: reminder.time, termName: term?.name ?? "Semester",
+      url: `${window.location.origin}/dashboard`,
+    });
+    if (!count) return setMsg("No class days left this semester.");
+    const url = URL.createObjectURL(new Blob([ics], { type: "text/calendar" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "bunkwise-reminders.ics";
+    a.click();
+    URL.revokeObjectURL(url);
+    setMsg(`${count} reminders created. Open the file and add it to your calendar.`);
+  };
+
+  return (
+    <Card className="space-y-4">
+      <div className="flex items-center justify-between">
+        <h2 className="flex items-center gap-2 font-semibold"><Bell className="size-4 text-violet-400" /> Daily reminder</h2>
+        <button
+          role="switch" aria-checked={reminder.enabled} aria-label="Daily reminder" onClick={toggle}
+          className={cn("relative h-6 w-11 rounded-full transition-colors", reminder.enabled ? "bg-violet-500" : "bg-neutral-700")}
+        >
+          <span className={cn("absolute top-0.5 size-5 rounded-full bg-white transition-all", reminder.enabled ? "left-[22px]" : "left-0.5")} />
+        </button>
+      </div>
+
+      <label className="flex items-center gap-3 text-sm">
+        <span className="text-neutral-400">Remind me at</span>
+        <input type="time" value={reminder.time} onChange={(e) => e.target.value && setReminder({ time: e.target.value })} className={field} />
+        <span className="text-xs text-neutral-500">on class days</span>
+      </label>
+
+      <div className="space-y-2 rounded-xl border border-white/5 bg-white/[0.02] p-3">
+        <p className="text-sm font-medium">Works even when BunkWise is closed</p>
+        <p className="text-xs text-neutral-500">
+          Adds one alarm per class day this semester to your phone&apos;s calendar. Holidays and exams are skipped.
+          Re-download after changing the time or timetable.
+        </p>
+        <Button variant="ghost" onClick={downloadIcs}><CalendarPlus className="size-4" /> Add to my calendar</Button>
+        {msg && <p className="text-xs text-emerald-400">{msg}</p>}
+      </div>
+
+      <p className="text-xs text-neutral-500">
+        {perm === "granted" && reminder.enabled && "You'll also get a browser notification while BunkWise is open."}
+        {perm === "denied" && "Browser notifications are blocked. Use the calendar option above."}
+        {perm === "unsupported" && "This browser doesn't support notifications. Use the calendar option above."}
+        {perm === "default" && "Turn the reminder on to also allow browser notifications."}
+      </p>
+    </Card>
+  );
+}
+
+/** Shown on the dashboard after the reminder time if today's classes aren't marked. */
+export function ReminderBanner() {
+  const reminder = useAttendance((s) => s.reminder);
+  const log = useAttendance((s) => s.log);
+  const mark = useAttendance((s) => s.mark);
+  const { cal, slots } = useTermView();
+  const [now, setNow] = useState(nowHHMM);
+
+  useEffect(() => {
+    const id = setInterval(() => setNow(nowHHMM()), 60_000);
+    return () => clearInterval(id);
+  }, []);
+
+  const today = todayISO();
+  const pending = unmarkedOn(cal, slots, log, today);
+  if (!reminder.enabled || now < reminder.time || pending.length === 0) return null;
+
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-100">
+      <span>
+        <Bell className="mr-2 inline size-4" />
+        {pending.length} {pending.length === 1 ? "class" : "classes"} from today still unmarked.
+      </span>
+      <Button variant="ghost" onClick={() => pending.forEach((s) => mark(today, s, "present"))}>
+        Mark all present
+      </Button>
+    </div>
+  );
+}
+</file>
+
+<file path="components/dashboard/subject-card.tsx">
+"use client";
+import { useState } from "react";
+import { useAttendance } from "@/lib/store";
+import type { Stats } from "@/lib/attendance";
+import type { Subject } from "@/lib/types";
+import { Button, Card, field } from "@/components/ui";
+import { cn } from "@/lib/utils";
+
+const TEXT = { safe: "text-emerald-400", warning: "text-amber-300", danger: "text-red-400", lost: "text-red-500" };
+const BAR = { safe: "bg-emerald-400", warning: "bg-amber-300", danger: "bg-red-400", lost: "bg-red-500" };
+
+export function SubjectCard({ subject, stats, target }: { subject: Subject; stats: Stats; target: number }) {
+  const update = useAttendance((s) => s.updateSubject);
+  const [editing, setEditing] = useState(false);
+  const plural = (n: number) => (n === 1 ? "class" : "classes");
+
+  const advice =
+    subject.conducted === 0 ? "No classes counted yet."
+    : stats.status === "lost" ? `Even attending everything, you'll finish at ${stats.maxPct.toFixed(1)}%.`
+    : stats.needNow > 0 ? `Attend the next ${stats.needNow} ${plural(stats.needNow)} in a row to get back to ${target}%.`
+    : stats.canSkipNow > 0 ? `You can skip the next ${stats.canSkipNow} ${plural(stats.canSkipNow)} and stay at ${target}%+.`
+    : "You're right at the line. Don't skip the next one.";
+
+  return (
+    <Card className="space-y-3">
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <h3 className="font-medium">{subject.name}</h3>
+          {subject.code && <p className="text-xs text-neutral-500">{subject.code}</p>}
+        </div>
+        <span className={cn("font-mono text-2xl font-semibold", TEXT[stats.status])}>
+          {subject.conducted ? `${stats.pct.toFixed(1)}%` : "—"}
+        </span>
+      </div>
+
+      <div className="relative h-2 rounded-full bg-neutral-800">
+        <div className={cn("h-full rounded-full", BAR[stats.status])} style={{ width: `${Math.min(100, stats.pct)}%` }} />
+        <span className="absolute -top-1 h-4 w-0.5 bg-white/70" style={{ left: `${target}%` }} title={`Target ${target}%`} />
+      </div>
+
+      {editing ? (
+        <div className="flex items-center gap-2 text-sm">
+          <input type="number" min={0} value={subject.attended} aria-label="Attended"
+            onChange={(e) => update(subject.id, { attended: Math.max(0, Number(e.target.value) || 0) })} className={cn(field, "w-20")} />
+          <span>/</span>
+          <input type="number" min={0} value={subject.conducted} aria-label="Conducted"
+            onChange={(e) => update(subject.id, { conducted: Math.max(0, Number(e.target.value) || 0) })} className={cn(field, "w-20")} />
+          <Button variant="ghost" onClick={() => setEditing(false)}>Done</Button>
+        </div>
+      ) : (
+        <p className="text-xs text-neutral-500">
+          {subject.attended}/{subject.conducted} attended ·{" "}
+          <button className="underline hover:text-neutral-300" onClick={() => setEditing(true)}>edit</button>
+        </p>
+      )}
+
+      <p className="text-sm">{advice}</p>
+      <p className="text-xs text-neutral-500">
+        {stats.remaining} {plural(stats.remaining)} left · can skip {stats.canSkipTotal} of them · best possible {stats.maxPct.toFixed(1)}%
+      </p>
+    </Card>
+  );
+}
+</file>
+
+<file path="components/dashboard/today-panel.tsx">
+"use client";
+import { useState } from "react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
+import { useAttendance } from "@/lib/store";
+import { useTermView } from "@/lib/use-term-view";
+import { dayInfo, slotsOn } from "@/lib/attendance";
+import { addDays, formatDate, todayISO } from "@/lib/dates";
+import { logKey, type MarkStatus } from "@/lib/types";
+import { Button, Card } from "@/components/ui";
+import { cn } from "@/lib/utils";
+
+const OPTIONS: { k: MarkStatus; label: string; on: string }[] = [
+  { k: "present", label: "Present", on: "bg-emerald-500/20 text-emerald-300" },
+  { k: "absent", label: "Absent", on: "bg-red-500/20 text-red-300" },
+  { k: "cancelled", label: "Cancelled", on: "bg-neutral-500/20 text-neutral-200" },
+];
+
+export function TodayPanel() {
+  const { cal, slots, subjects } = useTermView(); // selected semester only
+  const log = useAttendance((s) => s.log);
+  const mark = useAttendance((s) => s.mark);
+  const today = todayISO();
+
+  // Start on today, but stay inside this semester's dates
+  const [date, setDate] = useState(() => {
+    if (cal.semesterEnd && today > cal.semesterEnd) return cal.semesterEnd;
+    if (cal.semesterStart && today < cal.semesterStart) return cal.semesterStart;
+    return today;
+  });
+
+  const info = dayInfo(cal, date);
+  const list = slotsOn(cal, slots, date);
+  const nameOf = (id: string) => subjects.find((s) => s.id === id)?.name ?? "?";
+  const unmarked = list.filter((s) => !log[logKey(date, s.id)]);
+  const isFuture = date > today;
+
+  return (
+    <Card className="space-y-4">
+      <div className="flex items-center justify-between">
+        <h2 className="font-semibold">Classes</h2>
+        <div className="flex items-center gap-1 text-sm">
+          <button aria-label="Previous day" onClick={() => setDate(addDays(date, -1))} disabled={date <= cal.semesterStart}
+            className="rounded p-1 hover:bg-white/5 disabled:opacity-30"><ChevronLeft className="size-4" /></button>
+          <span className="w-28 text-center">{date === today ? "Today" : formatDate(date)}</span>
+          <button aria-label="Next day" onClick={() => setDate(addDays(date, 1))}
+            disabled={date >= today || date >= cal.semesterEnd}
+            className="rounded p-1 hover:bg-white/5 disabled:opacity-30"><ChevronRight className="size-4" /></button>
+        </div>
+      </div>
+
+      {info.note && <p className="text-xs text-amber-300">{info.note}</p>}
+
+      {list.length === 0 ? (
+        <p className="py-6 text-center text-sm text-neutral-500">No classes {date === today ? "today" : "on this day"}.</p>
+      ) : (
+        <>
+          <ul className="space-y-2">
+            {list.map((s) => {
+              const st = log[logKey(date, s.id)];
+              return (
+                <li key={s.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/5 bg-white/[0.02] p-3">
+                  <div>
+                    <p className="text-sm font-medium">{nameOf(s.subjectId)}</p>
+                    <p className="text-xs text-neutral-500">
+                      {s.start}–{s.end} · {s.kind}{s.weight > 1 ? ` · counts ×${s.weight}` : ""}
+                    </p>
+                  </div>
+                  <div className="flex gap-1">
+                    {OPTIONS.map((o) => (
+                      <button key={o.k} disabled={isFuture} onClick={() => mark(date, s, st === o.k ? null : o.k)}
+                        className={cn("rounded-md px-2 py-1 text-xs disabled:opacity-40",
+                          st === o.k ? o.on : "text-neutral-400 hover:bg-white/5")}>
+                        {o.label}
+                      </button>
+                    ))}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+          {unmarked.length > 0 && !isFuture && (
+            <Button variant="ghost" className="w-full" onClick={() => unmarked.forEach((s) => mark(date, s, "present"))}>
+              Mark remaining as present
+            </Button>
+          )}
+        </>
+      )}
+    </Card>
+  );
+}
+</file>
+
+<file path="components/landing/hero-demo.tsx">
+"use client";
+import { useState } from "react";
+import { PreviewSlider } from "@/components/preview-slider";
+import { TARGET_STOPS } from "@/lib/slider-stops";
+import { computeStats } from "@/lib/attendance";
+import { cn } from "@/lib/utils";
+
+const DEMO = [
+  { name: "DBMS", attended: 34, conducted: 42, remaining: 18 },
+  { name: "Operating Systems", attended: 27, conducted: 38, remaining: 20 },
+  { name: "Networks Lab", attended: 10, conducted: 12, remaining: 8 },
+];
+
+export function HeroDemo() {
+  const [target, setTarget] = useState(75);
+  return (
+    <div className="rounded-3xl border border-white/10 bg-neutral-900/70 p-6 shadow-2xl shadow-violet-500/10">
+      <PreviewSlider value={target} onChange={setTarget} stops={TARGET_STOPS} />
+      <ul className="mt-4 space-y-2">
+        {DEMO.map((d) => {
+          const s = computeStats(d.attended, d.conducted, d.remaining, target);
+          return (
+            <li key={d.name} className="flex items-center justify-between rounded-xl bg-white/[0.03] px-4 py-3">
+              <div>
+                <p className="text-sm font-medium">{d.name}</p>
+                <p className="text-xs text-neutral-500">
+                  {s.status === "lost" ? `Max reachable ${s.maxPct.toFixed(1)}%`
+                    : s.needNow > 0 ? `Attend the next ${s.needNow}`
+                    : `Skip ${s.canSkipNow} now · ${s.canSkipTotal} this sem`}
+                </p>
+              </div>
+              <span className={cn("font-mono text-sm", s.pct >= target ? "text-emerald-400" : "text-red-400")}>
+                {s.pct.toFixed(1)}%
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+      <p className="mt-3 text-center text-xs text-neutral-500">Hover or drag the slider — sample numbers</p>
+    </div>
+  );
+}
+</file>
+
+<file path="components/setup/baseline-editor.tsx">
+"use client";
+import { useAttendance } from "@/lib/store";
+import { useTermView } from "@/lib/use-term-view";
+import { cn } from "@/lib/utils";
+import { field } from "@/components/ui";
+
+export function BaselineEditor() {
+  const { subjects } = useTermView();
+  const update = useAttendance((s) => s.updateSubject);
+  const target = useAttendance((s) => s.target);
+  if (!subjects.length) return <p className="text-sm text-neutral-500">Add this semester&apos;s timetable first.</p>;
+
+  const num = (v: string) => Math.max(0, Math.floor(Number(v) || 0));
+
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full text-sm">
+        <thead className="text-left text-neutral-500">
+          <tr><th className="py-2 font-normal">Subject</th><th className="font-normal">Attended</th><th className="font-normal">Conducted</th><th className="text-right font-normal">Now</th></tr>
+        </thead>
+        <tbody>
+          {subjects.map((s) => {
+            const pct = s.conducted ? (s.attended / s.conducted) * 100 : null;
+            return (
+              <tr key={s.id} className="border-t border-white/5">
+                <td className="py-2 pr-3">{s.name}</td>
+                <td><input type="number" min={0} value={s.attended} onChange={(e) => update(s.id, { attended: num(e.target.value) })} className={cn(field, "w-20")} /></td>
+                <td><input type="number" min={0} value={s.conducted} onChange={(e) => update(s.id, { conducted: num(e.target.value) })} className={cn(field, "w-20")} /></td>
+                <td className={cn("text-right font-mono", pct === null ? "text-neutral-600" : pct >= target ? "text-emerald-400" : "text-red-400")}>
+                  {pct === null ? "—" : `${pct.toFixed(1)}%`}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+</file>
+
+<file path="components/setup/calendar-editor.tsx">
+"use client";
+import { useState, type ReactNode } from "react";
+import { Plus, X } from "lucide-react";
+import { useAttendance } from "@/lib/store";
+import { DAYS, formatDate } from "@/lib/dates";
+import { sortTerms } from "@/lib/terms";
+import type { Weekday } from "@/lib/types";
+import { Button, field } from "@/components/ui";
+import { cn } from "@/lib/utils";
+
+export function CalendarEditor() {
+  const cal = useAttendance((s) => s.calendar);
+  const subjects = useAttendance((s) => s.subjects);
+  const patch = useAttendance((s) => s.patchCalendar);
+  const addTerm = useAttendance((s) => s.addTerm);
+  const updateTerm = useAttendance((s) => s.updateTerm);
+  const removeTerm = useAttendance((s) => s.removeTerm);
+  const [h, setH] = useState({ date: "", name: "" });
+  const [r, setR] = useState({ from: "", to: "", name: "" });
+  const [o, setO] = useState<{ date: string; followsDay: Weekday }>({ date: "", followsDay: 1 });
+
+  return (
+    <div className="grid gap-5 md:grid-cols-2">
+      <Block title="Semesters" className="md:col-span-2"
+        hint="First and last day of classes for each semester. A full-year calendar fills in all of them.">
+        {sortTerms(cal.terms).map((t) => (
+          <div key={t.id} className="flex flex-wrap items-center gap-2 rounded-lg px-1 py-1 hover:bg-white/5">
+            <input value={t.name} onChange={(e) => updateTerm(t.id, { name: e.target.value })}
+              className={cn(field, "min-w-0 flex-1")} aria-label="Semester name" />
+            <input type="date" value={t.start} onChange={(e) => updateTerm(t.id, { start: e.target.value })}
+              className={field} aria-label="First day of classes" />
+            <span className="text-neutral-500">→</span>
+            <input type="date" value={t.end} min={t.start} onChange={(e) => updateTerm(t.id, { end: e.target.value })}
+              className={field} aria-label="Last day of classes" />
+            <button aria-label={`Remove ${t.name}`} className="text-neutral-500 hover:text-red-400"
+              onClick={() => {
+                const has = subjects.some((s) => s.termId === t.id);
+                if (!has || confirm(`Remove ${t.name} and its timetable and attendance?`)) removeTerm(t.id);
+              }}>
+              <X className="size-4" />
+            </button>
+          </div>
+        ))}
+        <Button variant="ghost" onClick={() => addTerm()}><Plus className="size-4" /> Add semester</Button>
+      </Block>
+
+      <Block title="Holidays">
+        {cal.holidays.map((x, i) => (
+          <Row key={x.date + i} left={formatDate(x.date)} right={x.name}
+            onRemove={() => patch({ holidays: cal.holidays.filter((_, j) => j !== i) })} />
+        ))}
+        <form className="flex gap-2" onSubmit={(e) => {
+          e.preventDefault();
+          if (!h.date) return;
+          patch({ holidays: [...cal.holidays, { date: h.date, name: h.name || "Holiday" }].sort((a, b) => a.date.localeCompare(b.date)) });
+          setH({ date: "", name: "" });
+        }}>
+          <input type="date" value={h.date} onChange={(e) => setH({ ...h, date: e.target.value })} className={field} />
+          <input value={h.name} onChange={(e) => setH({ ...h, name: e.target.value })} placeholder="Name" className={cn(field, "min-w-0 flex-1")} />
+          <Button type="submit" variant="ghost" aria-label="Add holiday"><Plus className="size-4" /></Button>
+        </form>
+      </Block>
+
+      <Block title="Exams, vacations & breaks">
+        {cal.noClassRanges.map((x, i) => (
+          <Row key={x.from + i} left={`${formatDate(x.from)} → ${formatDate(x.to)}`} right={x.name}
+            onRemove={() => patch({ noClassRanges: cal.noClassRanges.filter((_, j) => j !== i) })} />
+        ))}
+        <form className="flex flex-wrap gap-2" onSubmit={(e) => {
+          e.preventDefault();
+          if (!r.from || !r.to) return;
+          patch({ noClassRanges: [...cal.noClassRanges, { ...r, name: r.name || "No classes" }].sort((a, b) => a.from.localeCompare(b.from)) });
+          setR({ from: "", to: "", name: "" });
+        }}>
+          <input type="date" value={r.from} onChange={(e) => setR({ ...r, from: e.target.value })} className={field} />
+          <input type="date" value={r.to} min={r.from} onChange={(e) => setR({ ...r, to: e.target.value })} className={field} />
+          <input value={r.name} onChange={(e) => setR({ ...r, name: e.target.value })} placeholder="e.g. Mid-sems" className={cn(field, "min-w-0 flex-1")} />
+          <Button type="submit" variant="ghost" aria-label="Add break"><Plus className="size-4" /></Button>
+        </form>
+      </Block>
+
+      <Block title="Swapped working days" hint="e.g. a Saturday that follows the Monday timetable" className="md:col-span-2">
+        {cal.dayOverrides.map((x, i) => (
+          <Row key={x.date + i} left={formatDate(x.date)} right={x.note || `Follows ${DAYS[x.followsDay]}`}
+            onRemove={() => patch({ dayOverrides: cal.dayOverrides.filter((_, j) => j !== i) })} />
+        ))}
+        <form className="flex flex-wrap gap-2" onSubmit={(e) => {
+          e.preventDefault();
+          if (!o.date) return;
+          patch({ dayOverrides: [...cal.dayOverrides, o].sort((a, b) => a.date.localeCompare(b.date)) });
+          setO({ date: "", followsDay: 1 });
+        }}>
+          <input type="date" value={o.date} onChange={(e) => setO({ ...o, date: e.target.value })} className={field} />
+          <select value={o.followsDay} onChange={(e) => setO({ ...o, followsDay: Number(e.target.value) as Weekday })} className={field}>
+            {DAYS.map((d, i) => <option key={d} value={i}>follows {d}</option>)}
+          </select>
+          <Button type="submit" variant="ghost" aria-label="Add swapped day"><Plus className="size-4" /></Button>
+        </form>
+      </Block>
+    </div>
+  );
+}
+
+function Block({ title, hint, className, children }: { title: string; hint?: string; className?: string; children: ReactNode }) {
+  return (
+    <div className={cn("space-y-2 rounded-xl border border-white/5 bg-white/[0.02] p-4", className)}>
+      <p className="text-sm font-medium">{title}</p>
+      {hint && <p className="text-xs text-neutral-500">{hint}</p>}
+      <div className="max-h-72 space-y-1 overflow-y-auto">{children}</div>
+    </div>
+  );
+}
+
+function Row({ left, right, onRemove }: { left: string; right: string; onRemove: () => void }) {
+  return (
+    <div className="flex items-center justify-between gap-2 rounded-lg px-2 py-1 text-sm hover:bg-white/5">
+      <span className="shrink-0 text-neutral-400">{left}</span>
+      <span className="truncate">{right}</span>
+      <button onClick={onRemove} aria-label="Remove" className="text-neutral-500 hover:text-red-400">
+        <X className="size-4" />
+      </button>
+    </div>
+  );
+}
+</file>
+
+<file path="components/setup/file-drop.tsx">
+"use client";
+import { useRef, useState } from "react";
+import { AlertCircle, CheckCircle2, FileUp, Loader2 } from "lucide-react";
+import { cn } from "@/lib/utils";
+import { field } from "@/components/ui";
+
+export function FileDrop({ kind, onParsed }: { kind: "calendar" | "timetable"; onParsed: (data: unknown) => void }) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [state, setState] = useState<"idle" | "loading" | "done" | "error">("idle");
+  const [msg, setMsg] = useState("");
+  const [note, setNote] = useState("");
+  const [over, setOver] = useState(false);
+
+  async function upload(file: File) {
+    setState("loading");
+    setMsg(file.name);
+    const fd = new FormData();
+    fd.append("file", file);
+    fd.append("kind", kind);
+    fd.append("note", note);
+    try {
+      const res = await fetch("/api/parse", { method: "POST", body: fd });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error ?? "Upload failed");
+      onParsed(json.data);
+      setState("done");
+      setMsg(`Read ${file.name}. Check the details below.`);
+    } catch (e) {
+      setState("error");
+      setMsg(e instanceof Error ? e.message : "Something went wrong");
+    }
+  }
+
+  const Icon = state === "loading" ? Loader2 : state === "done" ? CheckCircle2 : state === "error" ? AlertCircle : FileUp;
+
+  return (
+    <div className="space-y-2">
+      <input
+        value={note}
+        onChange={(e) => setNote(e.target.value)}
+        className={cn(field, "w-full")}
+        placeholder={kind === "calendar" ? "Optional: e.g. B.Tech 3rd year, odd semester" : "Optional: e.g. Section A, batch B2"}
+      />
+      <div
+        role="button" tabIndex={0}
+        aria-disabled={state === "loading"}
+        onClick={() => state !== "loading" && inputRef.current?.click()}
+        onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && inputRef.current?.click()}
+        onDragOver={(e) => { e.preventDefault(); setOver(true); }}
+        onDragLeave={() => setOver(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setOver(false);
+          const f = e.dataTransfer.files[0];
+          if (f && state !== "loading") upload(f);
+        }}
+        className={cn(
+          "flex cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border border-dashed p-8 text-center transition-colors",
+          over ? "border-violet-400 bg-violet-500/10" : "border-white/15 hover:border-white/30",
+        )}
+      >
+        <Icon className={cn("size-6 text-violet-400", state === "loading" && "animate-spin")} />
+        <p className="text-sm">
+          {state === "loading" ? `Reading ${msg}…` : `Drop your ${kind} here or click to upload`}
+        </p>
+        <p className="text-xs text-neutral-500">PDF, PNG, JPG or WebP · up to 4 MB</p>
+        <input
+          ref={inputRef} type="file" hidden
+          accept="application/pdf,image/png,image/jpeg,image/webp"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f) upload(f);
+            e.target.value = "";
+          }}
+        />
+      </div>
+      {(state === "done" || state === "error") && (
+        <p className={cn("text-xs", state === "error" ? "text-red-400" : "text-emerald-400")}>{msg}</p>
+      )}
+    </div>
+  );
+}
+</file>
+
+<file path="components/setup/share-bar.tsx">
+"use client";
+import { useRef, useState } from "react";
+import { Download, RotateCcw, Upload } from "lucide-react";
+import { useAttendance, type SetupFile } from "@/lib/store";
+import { normalizeAcademic } from "@/lib/normalize";
+import { Button } from "@/components/ui";
+
+export function ShareBar() {
+  const exportSetup = useAttendance((s) => s.exportSetup);
+  const importSetup = useAttendance((s) => s.importSetup);
+  const resetAll = useAttendance((s) => s.resetAll);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [msg, setMsg] = useState("");
+
+  const download = () => {
+    const blob = new Blob([JSON.stringify(exportSetup(), null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "bunkwise-setup.json";
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const onImport = async (f: File) => {
+    try {
+      const data = JSON.parse(await f.text()) as SetupFile;
+      if (data?.version !== 2 || !Array.isArray(data.subjects) || !Array.isArray(data.slots)) throw new Error();
+      importSetup({ ...data, calendar: normalizeAcademic(data.calendar) });
+      setMsg("Imported every semester. Now enter your own attended / conducted numbers.");
+    } catch {
+      setMsg("That doesn't look like a BunkWise setup file.");
+    }
+  };
+
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <Button variant="ghost" onClick={download}><Download className="size-4" /> Export for classmates</Button>
+      <Button variant="ghost" onClick={() => fileRef.current?.click()}><Upload className="size-4" /> Import setup</Button>
+      <input ref={fileRef} type="file" accept="application/json" hidden
+        onChange={(e) => { const f = e.target.files?.[0]; if (f) onImport(f); e.target.value = ""; }} />
+      <Button variant="danger" onClick={() => confirm("Clear all BunkWise data on this device?") && resetAll()}>
+        <RotateCcw className="size-4" /> Reset
+      </Button>
+      {msg && <p className="w-full text-xs text-neutral-400">{msg}</p>}
+    </div>
+  );
+}
+</file>
+
+<file path="components/setup/slot-dialog.tsx">
+"use client";
+import { useEffect, useMemo, useState } from "react";
+import { motion } from "motion/react";
+import { Trash2, X } from "lucide-react";
+import { useAttendance } from "@/lib/store";
+import { DAYS } from "@/lib/dates";
+import type { Period, SlotKind, Weekday } from "@/lib/types";
+import { Button, field } from "@/components/ui";
+import { cn } from "@/lib/utils";
+
+export interface SlotDraft {
+  id?: string;
+  subjectId: string; // "__new" = create a subject
+  newSubject: string;
+  days: Weekday[];
+  start: string;
+  end: string;
+  kind: SlotKind;
+  weight: number;
+}
+
+const WEEK: Weekday[] = [1, 2, 3, 4, 5, 6, 0];
+const KINDS: SlotKind[] = ["lecture", "lab", "tutorial"];
+
+export function SlotDialog({ termId, periods, draft: initial, onClose }: {
+  termId: string; periods: Period[]; draft: SlotDraft; onClose: () => void;
+}) {
+  const allSubjects = useAttendance((s) => s.subjects);
+  const addSubject = useAttendance((s) => s.addSubject);
+  const addSlots = useAttendance((s) => s.addSlots);
+  const updateSlot = useAttendance((s) => s.updateSlot);
+  const removeSlot = useAttendance((s) => s.removeSlot);
+  const subjects = useMemo(() => allSubjects.filter((s) => s.termId === termId), [allSubjects, termId]);
+  const [d, setD] = useState(initial);
+  const editing = Boolean(initial.id);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const times = useMemo(
+    () => [...new Set([...periods.flatMap((p) => [p.start, p.end]), initial.start, initial.end])].sort(),
+    [periods, initial.start, initial.end],
+  );
+  const startIdx = periods.findIndex((p) => p.start === d.start);
+  const spans = [1, 2, 3].filter((n) => startIdx >= 0 && startIdx + n <= periods.length);
+  const valid =
+    d.start < d.end && d.days.length > 0 &&
+    (d.subjectId === "__new" ? d.newSubject.trim().length > 0 : Boolean(d.subjectId));
+
+  const save = () => {
+    if (!valid) return;
+    const subjectId = d.subjectId === "__new" ? addSubject(termId, d.newSubject.trim()) : d.subjectId;
+    const base = { subjectId, start: d.start, end: d.end, kind: d.kind, weight: d.weight };
+    if (initial.id) {
+      const keep = d.days.includes(initial.days[0]) ? initial.days[0] : d.days[0];
+      updateSlot(initial.id, { ...base, day: keep });
+      addSlots(d.days.filter((x) => x !== keep).map((day) => ({ ...base, day })));
+    } else {
+      addSlots(d.days.map((day) => ({ ...base, day })));
+    }
+    onClose();
+  };
+
+  const toggleDay = (day: Weekday) =>
+    setD({ ...d, days: d.days.includes(day) ? d.days.filter((x) => x !== day) : [...d.days, day] });
+
+  return (
+    <div className="fixed inset-0 z-[60] grid place-items-center bg-black/60 p-4" onClick={onClose}>
+      <motion.form
+        initial={{ opacity: 0, y: 12, scale: 0.98 }} animate={{ opacity: 1, y: 0, scale: 1 }}
+        onClick={(e) => e.stopPropagation()}
+        onSubmit={(e) => { e.preventDefault(); save(); }}
+        role="dialog" aria-modal="true" aria-label={editing ? "Edit class" : "Add class"}
+        className="w-full max-w-md space-y-4 rounded-2xl border border-white/10 bg-neutral-900 p-5 shadow-2xl"
+      >
+        <div className="flex items-center justify-between">
+          <h3 className="font-semibold">{editing ? "Edit class" : "Add class"}</h3>
+          <button type="button" onClick={onClose} aria-label="Close"><X className="size-5 text-neutral-400" /></button>
+        </div>
+
+        <label className="block space-y-1 text-sm">
+          <span className="text-neutral-400">Subject</span>
+          <select value={d.subjectId} onChange={(e) => setD({ ...d, subjectId: e.target.value })} className={cn(field, "w-full")}>
+            {subjects.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+            <option value="__new">+ New subject…</option>
+          </select>
+          {d.subjectId === "__new" && (
+            <input autoFocus value={d.newSubject} onChange={(e) => setD({ ...d, newSubject: e.target.value })}
+              placeholder="Subject name" className={cn(field, "mt-2 w-full")} />
+          )}
+        </label>
+
+        <div className="space-y-1 text-sm">
+          <span className="text-neutral-400">{editing ? "Days (pick more to copy it)" : "Days (pick several to repeat it)"}</span>
+          <div className="flex flex-wrap gap-1">
+            {WEEK.map((day) => (
+              <button key={day} type="button" onClick={() => toggleDay(day)} aria-pressed={d.days.includes(day)}
+                className={cn("rounded-lg px-2.5 py-1 text-xs",
+                  d.days.includes(day) ? "bg-violet-500 text-white" : "border border-white/10 text-neutral-400 hover:bg-white/5")}>
+                {DAYS[day]}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="space-y-1 text-sm">
+          <span className="text-neutral-400">Time</span>
+          <div className="flex flex-wrap items-center gap-2">
+            <select value={d.start} onChange={(e) => setD({ ...d, start: e.target.value })} className={field} aria-label="Start">
+              {times.map((t) => <option key={t} value={t}>{t}</option>)}
+            </select>
+            <span>–</span>
+            <select value={d.end} onChange={(e) => setD({ ...d, end: e.target.value })} className={field} aria-label="End">
+              {times.filter((t) => t > d.start).map((t) => <option key={t} value={t}>{t}</option>)}
+            </select>
+            {spans.map((n) => (
+              <button key={n} type="button"
+                onClick={() => setD({ ...d, end: periods[startIdx + n - 1].end, kind: n > 1 && d.kind === "lecture" ? "lab" : d.kind })}
+                className={cn("rounded-md border px-2 py-1 text-xs",
+                  d.end === periods[startIdx + n - 1].end ? "border-violet-400 text-violet-200" : "border-white/10 text-neutral-400 hover:bg-white/5")}>
+                {n} period{n > 1 ? "s" : ""}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap gap-6 text-sm">
+          <div className="space-y-1">
+            <span className="text-neutral-400">Type</span>
+            <div className="flex gap-1">
+              {KINDS.map((k) => (
+                <button key={k} type="button" onClick={() => setD({ ...d, kind: k })}
+                  className={cn("rounded-md px-2 py-1 text-xs capitalize",
+                    d.kind === k ? "bg-white text-neutral-900" : "border border-white/10 text-neutral-400")}>
+                  {k}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="space-y-1">
+            <span className="text-neutral-400">Counts as</span>
+            <div className="flex gap-1">
+              {[1, 2, 3, 4].map((w) => (
+                <button key={w} type="button" onClick={() => setD({ ...d, weight: w })}
+                  className={cn("rounded-md px-2 py-1 text-xs",
+                    d.weight === w ? "bg-white text-neutral-900" : "border border-white/10 text-neutral-400")}>
+                  ×{w}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between pt-2">
+          {initial.id ? (
+            <Button type="button" variant="danger" onClick={() => { removeSlot(initial.id!); onClose(); }}>
+              <Trash2 className="size-4" /> Delete
+            </Button>
+          ) : <span />}
+          <div className="flex gap-2">
+            <Button type="button" variant="ghost" onClick={onClose}>Cancel</Button>
+            <Button type="submit" disabled={!valid}>Save</Button>
+          </div>
+        </div>
+      </motion.form>
+    </div>
+  );
+}
+</file>
+
+<file path="components/setup/timetable-editor.tsx">
+"use client";
+import { useState } from "react";
+import { Plus, X } from "lucide-react";
+import { useAttendance } from "@/lib/store";
+import { DAYS } from "@/lib/dates";
+import type { SlotKind, Weekday } from "@/lib/types";
+import { Button, field } from "@/components/ui";
+import { cn } from "@/lib/utils";
+
+export function TimetableEditor() {
+  const subjects = useAttendance((s) => s.subjects);
+  const slots = useAttendance((s) => s.slots);
+  const addSubject = useAttendance((s) => s.addSubject);
+  const removeSubject = useAttendance((s) => s.removeSubject);
+  const addSlot = useAttendance((s) => s.addSlot);
+  const updateSlot = useAttendance((s) => s.updateSlot);
+  const removeSlot = useAttendance((s) => s.removeSlot);
+
+  const [newSub, setNewSub] = useState("");
+  const [form, setForm] = useState({
+    subjectId: "", day: 1 as Weekday, start: "09:00", end: "10:00", kind: "lecture" as SlotKind, weight: 1,
+  });
+  const nameOf = (id: string) => subjects.find((s) => s.id === id)?.name ?? "?";
+  const days: Weekday[] = slots.some((s) => s.day === 0) ? [1, 2, 3, 4, 5, 6, 0] : [1, 2, 3, 4, 5, 6];
+
+  return (
+    <div className="space-y-5">
+      <div className="space-y-2">
+        <p className="text-sm font-medium">Subjects</p>
+        <div className="flex flex-wrap gap-2">
+          {subjects.map((s) => (
+            <span key={s.id} className="flex items-center gap-1 rounded-full border border-white/10 px-3 py-1 text-sm">
+              {s.name}
+              <button aria-label={`Remove ${s.name}`} onClick={() => removeSubject(s.id)} className="text-neutral-500 hover:text-red-400">
+                <X className="size-3.5" />
+              </button>
+            </span>
+          ))}
+          <form className="flex gap-2" onSubmit={(e) => {
+            e.preventDefault();
+            if (!newSub.trim()) return;
+            addSubject(newSub.trim());
+            setNewSub("");
+          }}>
+            <input value={newSub} onChange={(e) => setNewSub(e.target.value)} placeholder="Add subject" className={field} />
+            <Button type="submit" variant="ghost" aria-label="Add subject"><Plus className="size-4" /></Button>
+          </form>
+        </div>
+      </div>
+
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        {days.map((d) => {
+          const list = slots.filter((s) => s.day === d).sort((a, b) => a.start.localeCompare(b.start));
+          return (
+            <div key={d} className="rounded-xl border border-white/5 bg-white/[0.02] p-3">
+              <p className="mb-2 text-sm font-medium">{DAYS[d]}</p>
+              {list.length === 0 && <p className="text-xs text-neutral-600">No classes</p>}
+              <ul className="space-y-1">
+                {list.map((s) => (
+                  <li key={s.id} className="flex items-center gap-2 rounded-lg px-2 py-1 text-sm hover:bg-white/5">
+                    <span className="w-24 shrink-0 font-mono text-xs text-neutral-500">{s.start}–{s.end}</span>
+                    <span className="truncate">{nameOf(s.subjectId)}</span>
+                    {s.kind !== "lecture" && <span className="rounded bg-violet-500/15 px-1.5 text-[10px] uppercase text-violet-300">{s.kind}</span>}
+                    <select
+                      aria-label="Counts as" value={s.weight}
+                      onChange={(e) => updateSlot(s.id, { weight: Number(e.target.value) })}
+                      className="ml-auto rounded bg-transparent text-xs text-neutral-400"
+                    >
+                      {[1, 2, 3, 4].map((w) => <option key={w} value={w}>×{w}</option>)}
+                    </select>
+                    <button aria-label="Remove class" onClick={() => removeSlot(s.id)} className="text-neutral-500 hover:text-red-400">
+                      <X className="size-3.5" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          );
+        })}
+      </div>
+
+      <form
+        className="flex flex-wrap items-center gap-2 rounded-xl border border-white/5 bg-white/[0.02] p-3"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!form.subjectId) return;
+          addSlot(form);
+        }}
+      >
+        <span className="text-sm text-neutral-400">Add class:</span>
+        <select value={form.subjectId} onChange={(e) => setForm({ ...form, subjectId: e.target.value })} className={field}>
+          <option value="">Subject…</option>
+          {subjects.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+        </select>
+        <select value={form.day} onChange={(e) => setForm({ ...form, day: Number(e.target.value) as Weekday })} className={field}>
+          {DAYS.map((d, i) => <option key={d} value={i}>{d}</option>)}
+        </select>
+        <input type="time" value={form.start} onChange={(e) => setForm({ ...form, start: e.target.value })} className={field} />
+        <input type="time" value={form.end} onChange={(e) => setForm({ ...form, end: e.target.value })} className={field} />
+        <select value={form.kind} onChange={(e) => setForm({ ...form, kind: e.target.value as SlotKind })} className={field}>
+          <option value="lecture">Lecture</option>
+          <option value="lab">Lab</option>
+          <option value="tutorial">Tutorial</option>
+        </select>
+        <select value={form.weight} onChange={(e) => setForm({ ...form, weight: Number(e.target.value) })} className={cn(field, "w-20")}>
+          {[1, 2, 3, 4].map((w) => <option key={w} value={w}>×{w}</option>)}
+        </select>
+        <Button type="submit" disabled={!form.subjectId}><Plus className="size-4" /> Add</Button>
+      </form>
+    </div>
+  );
+}
+</file>
+
+<file path="components/setup/timetable-grid.tsx">
+"use client";
+import { useMemo, useState } from "react";
+import { Plus, X } from "lucide-react";
+import { useAttendance } from "@/lib/store";
+import { addMinutes, DAYS } from "@/lib/dates";
+import { SUBJECT_COLORS } from "@/lib/colors";
+import { DEFAULT_PERIODS, type Period, type Slot, type Weekday } from "@/lib/types";
+import { Button, field } from "@/components/ui";
+import { cn } from "@/lib/utils";
+import { SlotDialog, type SlotDraft } from "./slot-dialog";
+
+interface Group { day: Weekday; row: number; end: number; slots: Slot[] }
+const ALL_DAYS: Weekday[] = [1, 2, 3, 4, 5, 6, 0];
+
+export function TimetableGrid({ termId }: { termId: string }) {
+  const terms = useAttendance((s) => s.calendar.terms);
+  const allSubjects = useAttendance((s) => s.subjects);
+  const allSlots = useAttendance((s) => s.slots);
+  const addSubject = useAttendance((s) => s.addSubject);
+  const removeSubject = useAttendance((s) => s.removeSubject);
+  const updateTerm = useAttendance((s) => s.updateTerm);
+  const copyDay = useAttendance((s) => s.copyDay);
+  const clearDay = useAttendance((s) => s.clearDay);
+
+  const term = terms.find((t) => t.id === termId);
+  const subjects = useMemo(() => allSubjects.filter((s) => s.termId === termId), [allSubjects, termId]);
+  const slots = useMemo(() => {
+    const ids = new Set(subjects.map((s) => s.id));
+    return allSlots.filter((s) => ids.has(s.subjectId));
+  }, [allSlots, subjects]);
+
+  const rawPeriods = term?.periods?.length ? term.periods : DEFAULT_PERIODS;
+  const periods = useMemo(() => [...rawPeriods].sort((a, b) => a.start.localeCompare(b.start)), [rawPeriods]);
+  const hasSunday = slots.some((s) => s.day === 0);
+  const days = useMemo<Weekday[]>(() => (hasSunday ? ALL_DAYS : ALL_DAYS.slice(0, 6)), [hasSunday]);
+
+  const [draft, setDraft] = useState<SlotDraft | null>(null);
+  const [newSub, setNewSub] = useState("");
+
+  const colorOf = (id: string) =>
+    SUBJECT_COLORS[Math.max(0, subjects.findIndex((s) => s.id === id)) % SUBJECT_COLORS.length];
+  const nameOf = (id: string) => subjects.find((s) => s.id === id)?.name ?? "?";
+
+  // Place classes on the grid; overlapping ones (e.g. two batches) share a cell
+  const { groups, covered, outside } = useMemo(() => {
+    const groups: Group[] = [];
+    const covered = new Set<string>();
+    const outside: Slot[] = [];
+    for (const day of days) {
+      const placed = slots
+        .filter((s) => s.day === day)
+        .map((s) => {
+          const rows = periods.map((p, i) => (p.start < s.end && p.end > s.start ? i : -1)).filter((i) => i >= 0);
+          return { s, row: rows[0] ?? -1, end: (rows.at(-1) ?? -1) + 1 };
+        });
+      placed.filter((p) => p.row < 0).forEach((p) => outside.push(p.s));
+      let cur: Group | null = null;
+      for (const p of placed.filter((x) => x.row >= 0).sort((a, b) => a.row - b.row || a.s.start.localeCompare(b.s.start))) {
+        if (cur && p.row < cur.end) {
+          cur.slots.push(p.s);
+          cur.end = Math.max(cur.end, p.end);
+        } else {
+          cur = { day, row: p.row, end: p.end, slots: [p.s] };
+          groups.push(cur);
+        }
+      }
+    }
+    for (const g of groups) for (let r = g.row; r < g.end; r++) covered.add(`${g.day}-${r}`);
+    return { groups, covered, outside };
+  }, [slots, periods, days]);
+
+  if (!term) return null;
+
+  const openNew = (day: Weekday, i: number) =>
+    setDraft({
+      subjectId: subjects[0]?.id ?? "__new", newSubject: "", days: [day],
+      start: periods[i].start, end: periods[i].end, kind: "lecture", weight: 1,
+    });
+  const openEdit = (s: Slot) =>
+    setDraft({
+      id: s.id, subjectId: s.subjectId, newSubject: "", days: [s.day],
+      start: s.start, end: s.end, kind: s.kind, weight: s.weight,
+    });
+
+  const onDayAction = (d: Weekday, v: string) => {
+    if (v === "clear") {
+      if (confirm(`Remove all ${DAYS[d]} classes?`)) clearDay(termId, d);
+    } else if (v.startsWith("copy:")) {
+      const to = Number(v.slice(5)) as Weekday;
+      const has = slots.some((s) => s.day === to);
+      if (!has || confirm(`Replace ${DAYS[to]}'s classes with ${DAYS[d]}'s?`)) copyDay(termId, d, to);
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* Subjects */}
+      <div className="flex flex-wrap items-center gap-2">
+        {subjects.map((s) => (
+          <span key={s.id} className={cn("flex items-center gap-1 rounded-full border px-3 py-1 text-xs", colorOf(s.id))}>
+            {s.name}
+            <button aria-label={`Remove ${s.name}`} className="opacity-60 hover:opacity-100"
+              onClick={() => confirm(`Remove ${s.name} and all its classes?`) && removeSubject(s.id)}>
+              <X className="size-3" />
+            </button>
+          </span>
+        ))}
+        <form className="flex gap-1" onSubmit={(e) => {
+          e.preventDefault();
+          if (!newSub.trim()) return;
+          addSubject(termId, newSub.trim());
+          setNewSub("");
+        }}>
+          <input value={newSub} onChange={(e) => setNewSub(e.target.value)} placeholder="Add subject" className={cn(field, "py-1 text-xs")} />
+          <Button type="submit" variant="ghost" className="px-2 py-1" aria-label="Add subject"><Plus className="size-3.5" /></Button>
+        </form>
+      </div>
+
+      <PeriodEditor periods={rawPeriods} onChange={(p) => updateTerm(termId, { periods: p })} />
+
+      <p className="text-xs text-neutral-500">
+        Click an empty cell to add a class, or click a class to edit it. Use the ⋯ menu on a day to copy it to another day.
+      </p>
+
+      {/* Grid */}
+      <div className="overflow-x-auto pb-2">
+        <div
+          className="grid min-w-[720px] gap-1"
+          style={{
+            gridTemplateColumns: `64px repeat(${days.length}, minmax(0, 1fr))`,
+            gridTemplateRows: `auto repeat(${periods.length}, minmax(56px, auto))`,
+          }}
+        >
+          {days.map((d, ci) => (
+            <div key={`h${d}`} style={{ gridColumn: ci + 2, gridRow: 1 }} className="flex items-center justify-between px-1 pb-1 text-sm font-medium">
+              {DAYS[d]}
+              <select aria-label={`${DAYS[d]} actions`} value="" onChange={(e) => onDayAction(d, e.target.value)}
+                className="w-7 cursor-pointer appearance-none rounded bg-transparent text-center text-neutral-500 hover:bg-white/5 hover:text-white">
+                <option value="">⋯</option>
+                {ALL_DAYS.filter((x) => x !== d).map((x) => <option key={x} value={`copy:${x}`}>Copy to {DAYS[x]}</option>)}
+                <option value="clear">Clear {DAYS[d]}</option>
+              </select>
+            </div>
+          ))}
+
+          {periods.map((p, i) => (
+            <div key={`t${i}`} style={{ gridColumn: 1, gridRow: i + 2 }}
+              className="flex flex-col justify-center pr-2 text-right font-mono text-[11px] text-neutral-500">
+              <span>{p.start}</span><span>{p.end}</span>
+            </div>
+          ))}
+
+          {days.map((d, ci) =>
+            periods.map((p, i) =>
+              covered.has(`${d}-${i}`) ? null : (
+                <button key={`e${d}-${i}`} style={{ gridColumn: ci + 2, gridRow: i + 2 }} onClick={() => openNew(d, i)}
+                  aria-label={`Add class on ${DAYS[d]} at ${p.start}`}
+                  className="group grid place-items-center rounded-lg border border-dashed border-white/5 text-neutral-600 transition-colors hover:border-violet-400/50 hover:bg-violet-500/5 hover:text-violet-300">
+                  <Plus className="size-4 opacity-0 transition-opacity group-hover:opacity-100" />
+                </button>
+              ),
+            ),
+          )}
+
+          {groups.map((g) => (
+            <div key={`g${g.day}-${g.row}`} className="flex gap-1"
+              style={{ gridColumn: days.indexOf(g.day) + 2, gridRow: `${g.row + 2} / ${g.end + 2}` }}>
+              {g.slots.map((s) => (
+                <button key={s.id} onClick={() => openEdit(s)}
+                  className={cn("flex min-w-0 flex-1 flex-col items-start rounded-lg border p-2 text-left text-xs transition hover:brightness-125", colorOf(s.subjectId))}>
+                  <span className="line-clamp-2 font-medium">{nameOf(s.subjectId)}</span>
+                  <span className="mt-auto pt-1 opacity-70">
+                    {s.start}–{s.end}{s.kind !== "lecture" ? ` · ${s.kind}` : ""}{s.weight > 1 ? ` · ×${s.weight}` : ""}
+                  </span>
+                </button>
+              ))}
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {outside.length > 0 && (
+        <div className="space-y-1 text-sm">
+          <p className="text-xs text-amber-300">These classes don&apos;t fit your periods. Edit them or add matching periods.</p>
+          <div className="flex flex-wrap gap-2">
+            {outside.map((s) => (
+              <button key={s.id} onClick={() => openEdit(s)} className={cn("rounded-lg border px-2 py-1 text-xs", colorOf(s.subjectId))}>
+                {DAYS[s.day]} {s.start}–{s.end} · {nameOf(s.subjectId)}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {draft && <SlotDialog termId={termId} periods={periods} draft={draft} onClose={() => setDraft(null)} />}
+    </div>
+  );
+}
+
+function PeriodEditor({ periods, onChange }: { periods: Period[]; onChange: (p: Period[]) => void }) {
+  const set = (i: number, patch: Partial<Period>) => onChange(periods.map((x, j) => (j === i ? { ...x, ...patch } : x)));
+  return (
+    <details className="rounded-xl border border-white/5 bg-white/[0.02] p-3">
+      <summary className="cursor-pointer text-sm font-medium">
+        Periods ({periods.length}) <span className="text-xs font-normal text-neutral-500">· your college&apos;s bell timings</span>
+      </summary>
+      <div className="mt-3 flex flex-wrap gap-2">
+        {periods.map((p, i) => (
+          <div key={i} className="flex items-center gap-1 rounded-lg border border-white/10 p-1">
+            <input type="time" value={p.start} onChange={(e) => set(i, { start: e.target.value })} className={cn(field, "px-1.5 py-1")} aria-label="Period start" />
+            <span className="text-neutral-500">–</span>
+            <input type="time" value={p.end} onChange={(e) => set(i, { end: e.target.value })} className={cn(field, "px-1.5 py-1")} aria-label="Period end" />
+            <button aria-label="Remove period" onClick={() => onChange(periods.filter((_, j) => j !== i))} className="text-neutral-500 hover:text-red-400">
+              <X className="size-4" />
+            </button>
+          </div>
+        ))}
+        <Button variant="ghost" onClick={() => {
+          const start = [...periods].sort((a, b) => a.end.localeCompare(b.end)).at(-1)?.end ?? "09:00";
+          onChange([...periods, { start, end: addMinutes(start, 60) }]);
+        }}>
+          <Plus className="size-4" /> Add period
+        </Button>
+      </div>
+    </details>
+  );
+}
+</file>
+
+<file path="components/navbar-underline.tsx">
+"use client";
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+import { useEffect, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
+import { CalendarCheck, Menu, X } from "lucide-react";
+import { cn } from "@/lib/utils";
+
+const LINKS = [
+  { label: "Home", href: "/#home", section: "home" },
+  { label: "Features", href: "/#features", section: "features" },
+  { label: "How it works", href: "/#how", section: "how" },
+  { label: "FAQ", href: "/#faq", section: "faq" },
+  { label: "Dashboard", href: "/dashboard" },
+  { label: "Setup", href: "/setup" },
+];
+
+function useActiveSection(enabled: boolean) {
+  const [active, setActive] = useState("home");
+  useEffect(() => {
+    if (!enabled) return;
+    const els = LINKS.map((l) => (l.section ? document.getElementById(l.section) : null)).filter(
+      (e): e is HTMLElement => e !== null,
+    );
+    const obs = new IntersectionObserver(
+      (entries) => {
+        const hit = entries.filter((e) => e.isIntersecting).sort((a, b) => b.intersectionRatio - a.intersectionRatio)[0];
+        if (hit) setActive(hit.target.id);
+      },
+      { rootMargin: "-40% 0px -55% 0px", threshold: [0, 0.25, 0.5] },
+    );
+    els.forEach((e) => obs.observe(e));
+    return () => obs.disconnect();
+  }, [enabled]);
+  return active;
+}
+
+export function NavbarUnderline() {
+  const pathname = usePathname();
+  const onHome = pathname === "/";
+  const section = useActiveSection(onHome);
+  const [open, setOpen] = useState(false);
+  const isActive = (l: (typeof LINKS)[number]) => (onHome ? l.section === section : l.href === pathname);
+
+  return (
+    <header className="sticky top-4 z-50 mx-auto w-full max-w-5xl px-4">
+      <nav className="flex items-center justify-between rounded-2xl border border-white/10 bg-neutral-900/80 px-4 py-3 backdrop-blur-md">
+        <Link href="/" className="flex items-center gap-2 font-semibold">
+          <span className="grid size-7 place-items-center rounded-lg bg-violet-500">
+            <CalendarCheck className="size-4" />
+          </span>
+          BunkWise
+        </Link>
+
+        <ul className="hidden items-center gap-6 md:flex">
+          {LINKS.map((l) => {
+            const on = isActive(l);
+            return (
+              <li key={l.href}>
+                <motion.div whileHover={{ y: -2 }} transition={{ type: "spring", stiffness: 400, damping: 20 }}>
+                  <Link
+                    href={l.href}
+                    aria-current={on ? "page" : undefined}
+                    className={cn("group relative block py-1 text-sm transition-colors",
+                      on ? "text-white" : "text-neutral-400 hover:text-white")}
+                  >
+                    {l.label}
+                    <span className={cn("absolute inset-x-0 -bottom-1 h-px transition-colors duration-300",
+                      on ? "bg-white" : "bg-transparent group-hover:bg-neutral-600")} />
+                  </Link>
+                </motion.div>
+              </li>
+            );
+          })}
+        </ul>
+
+        <div className="flex items-center gap-2">
+          <Link href="/setup" className="hidden rounded-lg bg-white px-3 py-1.5 text-sm font-medium text-neutral-900 hover:bg-neutral-200 md:block">
+            Get started
+          </Link>
+          <button className="md:hidden" onClick={() => setOpen((o) => !o)} aria-label="Toggle menu" aria-expanded={open}>
+            {open ? <X className="size-5" /> : <Menu className="size-5" />}
+          </button>
+        </div>
+      </nav>
+
+      <AnimatePresence>
+        {open && (
+          <motion.ul
+            initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }}
+            className="mt-2 flex flex-col gap-1 rounded-2xl border border-white/10 bg-neutral-900/95 p-3 backdrop-blur-md md:hidden"
+          >
+            {LINKS.map((l) => {
+              const on = isActive(l);
+              return (
+                <li key={l.href}>
+                  <Link href={l.href} onClick={() => setOpen(false)}
+                    className={cn("relative inline-block px-2 py-2 text-sm", on ? "text-white" : "text-neutral-400")}>
+                    {l.label}
+                    <span className={cn("absolute inset-x-2 bottom-1 h-px", on ? "bg-white" : "bg-transparent")} />
+                  </Link>
+                </li>
+              );
+            })}
+            <Link href="/setup" onClick={() => setOpen(false)}
+              className="mt-1 rounded-lg bg-white px-3 py-2 text-center text-sm font-medium text-neutral-900">
+              Get started
+            </Link>
+          </motion.ul>
+        )}
+      </AnimatePresence>
+    </header>
+  );
+}
+</file>
+
+<file path="components/preview-slider.tsx">
+"use client";
+import {
+  AnimatePresence, motion, useMotionValue, useReducedMotion, useSpring, useTransform, useVelocity,
+} from "motion/react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { cn } from "@/lib/utils";
+
+export interface SliderStop { at: number; label: string; img: string }
+
+interface Props {
+  value: number;
+  onChange: (v: number) => void;
+  stops: SliderStop[];
+  min?: number; max?: number; step?: number;
+  label?: string; suffix?: string; className?: string;
+}
+
+export function PreviewSlider({
+  value, onChange, stops, min = 50, max = 95, step = 5,
+  label = "Target attendance", suffix = "%", className,
+}: Props) {
+  const trackRef = useRef<HTMLDivElement>(null);
+  const gooId = "goo" + useId().replace(/:/g, "");
+  const reduce = useReducedMotion();
+  const [width, setWidth] = useState(0);
+  const [hover, setHover] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const active = hover || dragging || focused;
+
+  // Thumb position + swing driven by drag speed
+  const x = useMotionValue(0);
+  const sx = useSpring(x, { stiffness: 600, damping: 45 });
+  const velocity = useVelocity(sx);
+  const swing = useSpring(useTransform(velocity, [-1200, 0, 1200], [22, 0, -22], { clamp: true }), {
+    stiffness: 250, damping: 14,
+  });
+
+  useEffect(() => {
+    const el = trackRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(([e]) => setWidth(e.contentRect.width));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  useEffect(() => { x.set(((value - min) / (max - min)) * width); }, [value, min, max, width, x]);
+
+  const fromClientX = (clientX: number) => {
+    const r = trackRef.current?.getBoundingClientRect();
+    if (!r) return value;
+    const raw = min + ((clientX - r.left) / r.width) * (max - min);
+    return Math.min(max, Math.max(min, min + Math.round((raw - min) / step) * step));
+  };
+  const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setDragging(true);
+    onChange(fromClientX(e.clientX));
+  };
+  const onPointerMove = (e: PointerEvent<HTMLDivElement>) => {
+    if (!dragging) return;
+    const v = fromClientX(e.clientX);
+    if (v !== value) onChange(v);
+  };
+  const endDrag = () => setDragging(false);
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    const moves: Record<string, number> = { ArrowRight: step, ArrowUp: step, ArrowLeft: -step, ArrowDown: -step };
+    if (e.key in moves) onChange(Math.min(max, Math.max(min, value + moves[e.key])));
+    else if (e.key === "Home") onChange(min);
+    else if (e.key === "End") onChange(max);
+    else return;
+    e.preventDefault();
+  };
+
+  const sorted = [...stops].sort((a, b) => a.at - b.at);
+  const stop = sorted.filter((s) => s.at <= value).pop() ?? sorted[0];
+  const ticks = Array.from({ length: Math.round((max - min) / step) + 1 }, (_, i) => min + i * step);
+  const bubble = { y: active ? -60 : 0, scale: active ? 1 : 0.25 };
+  const spring = { type: "spring", stiffness: 380, damping: 22 } as const;
+  const rotate = reduce ? 0 : swing;
+
+  return (
+    <div className={cn("select-none", className)}>
+      <div className="flex items-baseline justify-between text-sm">
+        <span className="text-neutral-400">{label}</span>
+        <span className="font-mono text-lg font-semibold tabular-nums">{value}{suffix}</span>
+      </div>
+
+      <svg className="absolute size-0" aria-hidden>
+        <defs>
+          <filter id={gooId}>
+            <feGaussianBlur in="SourceGraphic" stdDeviation="7" result="blur" />
+            <feColorMatrix in="blur" mode="matrix" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 22 -10" result="goo" />
+            <feComposite in="SourceGraphic" in2="goo" operator="atop" />
+          </filter>
+        </defs>
+      </svg>
+
+      <div
+        ref={trackRef}
+        role="slider" tabIndex={0} aria-label={label}
+        aria-valuemin={min} aria-valuemax={max} aria-valuenow={value}
+        aria-valuetext={`${value}${suffix}, ${stop?.label ?? ""}`}
+        onPointerDown={onPointerDown} onPointerMove={onPointerMove}
+        onPointerUp={endDrag} onPointerCancel={endDrag}
+        onPointerEnter={() => setHover(true)} onPointerLeave={() => setHover(false)}
+        onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
+        onKeyDown={onKeyDown}
+        className="relative h-28 cursor-grab touch-none rounded-md outline-none focus-visible:ring-2 focus-visible:ring-violet-500/40 active:cursor-grabbing"
+      >
+        {/* track */}
+        <div className="absolute inset-x-0 top-[93px] h-1.5 rounded-full bg-neutral-800" />
+        <motion.div className="absolute left-0 top-[93px] h-1.5 rounded-full bg-violet-500" style={{ width: sx }} />
+        <div className="pointer-events-none absolute inset-x-0 top-[104px] flex justify-between">
+          {ticks.map((t) => (
+            <span key={t} className={cn("h-2 w-px", t <= value ? "bg-violet-400" : "bg-neutral-700")} />
+          ))}
+        </div>
+
+        {/* gooey layer: thumb + bubble blob */}
+        <div className="pointer-events-none absolute inset-0" style={{ filter: `url(#${gooId})` }}>
+          <motion.div className="absolute left-0 top-[84px]" style={{ x: sx }}>
+            <div className="-ml-3 size-6 rounded-full bg-violet-500" />
+          </motion.div>
+          <motion.div className="absolute left-0 top-[68px]" style={{ x: sx }}>
+            <motion.div
+              className="-ml-7 size-14 rounded-full bg-violet-500"
+              animate={bubble} transition={spring}
+              style={{ rotate, transformOrigin: "50% 100%" }}
+            />
+          </motion.div>
+        </div>
+
+        {/* image inside the bubble */}
+        <motion.div className="pointer-events-none absolute left-0 top-[68px]" style={{ x: sx }}>
+          <motion.div
+            className="relative -ml-7 size-14"
+            animate={{ ...bubble, opacity: active ? 1 : 0 }} transition={spring}
+            style={{ rotate, transformOrigin: "50% 100%" }}
+          >
+            <AnimatePresence initial={false}>
+              {stop && (
+                // eslint-disable-next-line @next/next/no-img-element
+                <motion.img
+                  key={stop.img} src={stop.img} alt="" draggable={false}
+                  className="absolute inset-[3px] rounded-full object-cover"
+                  style={{ width: "calc(100% - 6px)", height: "calc(100% - 6px)" }}
+                  initial={{ opacity: 0, scale: 1.3 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0 }}
+                  transition={{ duration: 0.25 }}
+                />
+              )}
+            </AnimatePresence>
+          </motion.div>
+        </motion.div>
+
+        {/* white thumb dot */}
+        <motion.div className="pointer-events-none absolute left-0 top-[90px]" style={{ x: sx }}>
+          <div className="-ml-1.5 size-3 rounded-full bg-white" />
+        </motion.div>
+      </div>
+
+      {/* rolling label */}
+      <div className="relative h-6 overflow-hidden text-center text-sm">
+        <AnimatePresence mode="popLayout" initial={false}>
+          <motion.span
+            key={stop?.label}
+            className="block font-medium text-violet-300"
+            initial={{ y: 16, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: -16, opacity: 0 }}
+            transition={{ type: "spring", stiffness: 400, damping: 30 }}
+          >
+            {stop?.label}
+          </motion.span>
+        </AnimatePresence>
+      </div>
+    </div>
+  );
+}
+</file>
+
+<file path="components/reminder-watcher.tsx">
+"use client";
+import { useEffect } from "react";
+import { useRouter } from "next/navigation";
+import { useAttendance } from "@/lib/store";
+import { useTermView } from "@/lib/use-term-view";
+import { nowHHMM, unmarkedOn } from "@/lib/reminder";
+import { todayISO } from "@/lib/dates";
+
+const KEY = "bunkwise-last-reminder";
+
+export function ReminderWatcher() {
+  const reminder = useAttendance((s) => s.reminder);
+  const log = useAttendance((s) => s.log);
+  const { cal, slots } = useTermView();
+  const router = useRouter();
+
+  useEffect(() => {
+    if (!reminder.enabled || typeof Notification === "undefined") return;
+
+    const check = () => {
+      if (Notification.permission !== "granted" || nowHHMM() < reminder.time) return;
+      const today = todayISO();
+      try {
+        if (localStorage.getItem(KEY) === today) return; // once per day
+      } catch { /* storage blocked */ }
+      const n = unmarkedOn(cal, slots, log, today).length;
+      if (!n) return;
+      try {
+        const note = new Notification("Mark today's attendance", {
+          body: `${n} ${n === 1 ? "class" : "classes"} still unmarked in BunkWise.`,
+          tag: "bunkwise-daily",
+        });
+        note.onclick = () => {
+          window.focus();
+          router.push("/dashboard");
+          note.close();
+        };
+        localStorage.setItem(KEY, today);
+      } catch {
+        // Some mobile browsers only allow notifications from a service worker; the banner still shows.
+      }
+    };
+
+    check();
+    const id = setInterval(check, 60_000);
+    return () => clearInterval(id);
+  }, [reminder.enabled, reminder.time, cal, slots, log, router]);
+
+  return null;
+}
+</file>
+
+<file path="components/term-tabs.tsx">
+"use client";
+import { Plus } from "lucide-react";
+import { useAttendance } from "@/lib/store";
+import { useTermView } from "@/lib/use-term-view";
+import { sortTerms } from "@/lib/terms";
+import { formatDate, todayISO } from "@/lib/dates";
+import { cn } from "@/lib/utils";
+
+export function TermTabs({ allowAdd = false }: { allowAdd?: boolean }) {
+  const terms = useAttendance((s) => s.calendar.terms);
+  const selectTerm = useAttendance((s) => s.selectTerm);
+  const addTerm = useAttendance((s) => s.addTerm);
+  const { term } = useTermView();
+  const today = todayISO();
+
+  if (!terms.length && !allowAdd) return null;
+
+  return (
+    <div role="tablist" aria-label="Semesters" className="flex flex-wrap gap-2">
+      {sortTerms(terms).map((t) => {
+        const on = t.id === term?.id;
+        const live = t.start && t.end && today >= t.start && today <= t.end;
+        return (
+          <button
+            key={t.id} role="tab" aria-selected={on} onClick={() => selectTerm(t.id)}
+            className={cn("rounded-xl border px-3 py-2 text-left text-sm transition-colors",
+              on ? "border-violet-400/60 bg-violet-500/15" : "border-white/10 hover:bg-white/5")}
+          >
+            <span className="flex items-center gap-2 font-medium">
+              {t.name}
+              {live && <span className="rounded-full bg-emerald-500/20 px-1.5 text-[10px] text-emerald-300">Now</span>}
+            </span>
+            <span className="block text-xs text-neutral-500">
+              {t.start && t.end ? `${formatDate(t.start)} – ${formatDate(t.end)}` : "Dates not set"}
+            </span>
+          </button>
+        );
+      })}
+      {allowAdd && (
+        <button onClick={() => addTerm()}
+          className="flex items-center gap-1 rounded-xl border border-dashed border-white/15 px-3 py-2 text-sm text-neutral-400 hover:border-violet-400/50 hover:text-white">
+          <Plus className="size-4" /> Add semester
+        </button>
+      )}
+    </div>
+  );
+}
+</file>
+
+<file path="components/ui.tsx">
+import type { ComponentProps } from "react";
+import { cn } from "@/lib/utils";
+
+export function Card({ className, ...p }: ComponentProps<"div">) {
+  return <div className={cn("rounded-2xl border border-white/10 bg-neutral-900/60 p-5", className)} {...p} />;
+}
+
+export function Button({
+  className, variant = "primary", ...p
+}: ComponentProps<"button"> & { variant?: "primary" | "ghost" | "danger" }) {
+  return (
+    <button
+      className={cn(
+        "inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors disabled:opacity-50",
+        variant === "primary" && "bg-violet-500 text-white hover:bg-violet-400",
+        variant === "ghost" && "border border-white/10 text-neutral-300 hover:bg-white/5",
+        variant === "danger" && "text-red-400 hover:bg-red-500/10",
+        className,
+      )}
+      {...p}
+    />
+  );
+}
+
+export const field =
+  "rounded-lg border border-white/10 bg-neutral-950 px-2.5 py-1.5 text-sm outline-none focus:border-violet-500 [color-scheme:dark]";
+</file>
+
+<file path="lib/attendance.ts">
+import { addDays, DAYS, fromISO, todayISO } from "./dates";
+import { logKey, type CalendarData, type LogMap, type Slot, type Subject, type Weekday } from "./types";
+import { clamp } from "./utils";
+
+export const hasCalendar = (cal: CalendarData) =>
+  Boolean(cal.semesterStart && cal.semesterEnd && cal.semesterStart <= cal.semesterEnd);
+
+export interface DayInfo { teaching: boolean; weekday: Weekday; note?: string }
+
+export function dayInfo(cal: CalendarData, date: string): DayInfo {
+  const weekday = fromISO(date).getDay() as Weekday;
+  if (!hasCalendar(cal) || date < cal.semesterStart || date > cal.semesterEnd)
+    return { teaching: false, weekday, note: "Outside the semester" };
+  const holiday = cal.holidays.find((h) => h.date === date);
+  if (holiday) return { teaching: false, weekday, note: holiday.name };
+  const range = cal.noClassRanges.find((r) => date >= r.from && date <= r.to);
+  if (range) return { teaching: false, weekday, note: range.name };
+  const o = cal.dayOverrides.find((x) => x.date === date);
+  if (o) return { teaching: true, weekday: o.followsDay, note: o.note || `Follows ${DAYS[o.followsDay]} timetable` };
+  return { teaching: true, weekday };
+}
+
+export function slotsOn(cal: CalendarData, slots: Slot[], date: string) {
+  const info = dayInfo(cal, date);
+  if (!info.teaching) return [];
+  return slots.filter((s) => s.day === info.weekday).sort((a, b) => a.start.localeCompare(b.start));
+}
+
+function eachDay(from: string, to: string, fn: (d: string) => void) {
+  for (let d = from, i = 0; d <= to && i < 500; d = addDays(d, 1), i++) fn(d);
+}
+
+/** Unmarked class weight per subject from `from` until the last day of classes. */
+export function remainingWeights(cal: CalendarData, slots: Slot[], log: LogMap, from = todayISO()) {
+  const out: Record<string, number> = {};
+  if (!hasCalendar(cal)) return out;
+  const start = from > cal.semesterStart ? from : cal.semesterStart;
+  eachDay(start, cal.semesterEnd, (d) => {
+    for (const s of slotsOn(cal, slots, d))
+      if (!log[logKey(d, s.id)]) out[s.subjectId] = (out[s.subjectId] ?? 0) + s.weight;
+  });
+  return out;
+}
+
+export function weightsOnDates(cal: CalendarData, slots: Slot[], log: LogMap, dates: string[]) {
+  const out: Record<string, number> = {};
+  for (const d of dates)
+    for (const s of slotsOn(cal, slots, d))
+      if (!log[logKey(d, s.id)]) out[s.subjectId] = (out[s.subjectId] ?? 0) + s.weight;
+  return out;
+}
+
+export function teachingDaysLeft(cal: CalendarData, slots: Slot[], from = todayISO()) {
+  let n = 0;
+  if (!hasCalendar(cal)) return 0;
+  eachDay(from > cal.semesterStart ? from : cal.semesterStart, cal.semesterEnd, (d) => {
+    if (slotsOn(cal, slots, d).length) n++;
+  });
+  return n;
+}
+
+export type Status = "safe" | "warning" | "danger" | "lost";
+export interface Stats {
+  pct: number; maxPct: number; remaining: number;
+  canSkipNow: number; needNow: number; canSkipTotal: number; status: Status;
+}
+
+export function computeStats(attended: number, conducted: number, remaining: number, target: number): Stats {
+  const t = Math.min(target, 99) / 100;
+  const a = attended, c = conducted, R = remaining;
+  const pct = c > 0 ? (a / c) * 100 : 100;
+  const maxPct = c + R > 0 ? ((a + R) / (c + R)) * 100 : 100;
+  const canSkipTotal = clamp(Math.floor(a + R - t * (c + R) + 1e-9), 0, R);
+  const canSkipNow = pct >= target ? Math.max(0, Math.floor((a - t * c) / t + 1e-9)) : 0;
+  const needNow = pct >= target ? 0 : Math.max(0, Math.ceil((t * c - a) / (1 - t) - 1e-9));
+  const status: Status =
+    maxPct + 1e-9 < target ? "lost" : pct < target ? "danger" : pct < target + 5 ? "warning" : "safe";
+  return { pct, maxPct, remaining: R, canSkipNow, needNow, canSkipTotal, status };
+}
+
+/** End-of-semester % if you skip `skip` classes and attend everything else. */
+export const projectedPct = (a: number, c: number, R: number, skip: number) =>
+  c + R > 0 ? ((a + R - skip) / (c + R)) * 100 : 100;
+
+export function safeBunkDays(
+  cal: CalendarData, slots: Slot[], log: LogMap, subjects: Subject[], target: number,
+  from = todayISO(), lookahead = 21,
+) {
+  const out: { date: string; classes: number }[] = [];
+  if (!hasCalendar(cal)) return out;
+  const remaining = remainingWeights(cal, slots, log, from);
+  const byId = new Map(subjects.map((s) => [s.id, s]));
+  eachDay(from, addDays(from, lookahead), (d) => {
+    if (d > cal.semesterEnd) return;
+    const skip = weightsOnDates(cal, slots, log, [d]);
+    const ids = Object.keys(skip);
+    if (!ids.length) return;
+    const ok = ids.every((id) => {
+      const s = byId.get(id);
+      return !s || projectedPct(s.attended, s.conducted, remaining[id] ?? 0, skip[id]) >= target;
+    });
+    if (ok) out.push({ date: d, classes: ids.reduce((n, id) => n + skip[id], 0) });
+  });
+  return out.slice(0, 8);
+}
+
+export function upcomingBreaks(cal: CalendarData, from = todayISO(), n = 5) {
+  return [
+    ...cal.holidays.map((h) => ({ from: h.date, to: h.date, name: h.name })),
+    ...cal.noClassRanges,
+  ]
+    .filter((b) => b.to >= from)
+    .sort((a, b) => a.from.localeCompare(b.from))
+    .slice(0, n);
+}
+</file>
+
+<file path="lib/colors.ts">
+export const SUBJECT_COLORS = [
+  "bg-violet-500/20 border-violet-400/40 text-violet-100",
+  "bg-sky-500/20 border-sky-400/40 text-sky-100",
+  "bg-emerald-500/20 border-emerald-400/40 text-emerald-100",
+  "bg-amber-500/20 border-amber-400/40 text-amber-100",
+  "bg-rose-500/20 border-rose-400/40 text-rose-100",
+  "bg-cyan-500/20 border-cyan-400/40 text-cyan-100",
+  "bg-fuchsia-500/20 border-fuchsia-400/40 text-fuchsia-100",
+  "bg-lime-500/20 border-lime-400/40 text-lime-100",
+];
+</file>
+
+<file path="lib/dates.ts">
+export const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
+
+export function toISO(d: Date) {
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${d.getFullYear()}-${m}-${day}`;
+}
+export function fromISO(s: string) {
+  const [y, m, d] = s.split("-").map(Number);
+  return new Date(y, m - 1, d);
+}
+export function addDays(s: string, n: number) {
+  const d = fromISO(s);
+  d.setDate(d.getDate() + n);
+  return toISO(d);
+}
+export const todayISO = () => toISO(new Date());
+export const formatDate = (s: string) =>
+  fromISO(s).toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" });
+
+export function addMinutes(t: string, mins: number) {
+  const [h, m] = t.split(":").map(Number);
+  const total = Math.min(23 * 60 + 59, h * 60 + m + mins);
+  return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
+}
+</file>
+
+<file path="lib/normalize.ts">
+import {
+  DEFAULT_PERIODS,
+  type AcademicCalendar, type ParsedCalendar, type ParsedTimetable, type Period, type SlotKind, type Weekday,
+} from "./types";
+
+type Obj = Record<string, unknown>;
+const obj = (v: unknown): Obj => (v && typeof v === "object" ? (v as Obj) : {});
+const arr = (v: unknown): Obj[] => (Array.isArray(v) ? v.map(obj) : []);
+const str = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+const isDate = (v: unknown): v is string => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v);
+const isDay = (v: unknown): v is Weekday => Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 6;
+const time = (v: unknown) => {
+  const m = str(v).match(/^(\d{1,2}):(\d{2})/);
+  return m ? `${m[1].padStart(2, "0")}:${m[2]}` : "";
+};
+const KINDS: SlotKind[] = ["lecture", "lab", "tutorial"];
+
+function lists(r: Obj) {
+  return {
+    holidays: arr(r.holidays)
+      .filter((h) => isDate(h.date))
+      .map((h) => ({ date: h.date as string, name: str(h.name) || "Holiday" }))
+      .sort((a, b) => a.date.localeCompare(b.date)),
+    noClassRanges: arr(r.noClassRanges)
+      .filter((x) => isDate(x.from) && isDate(x.to))
+      .map((x) => ({ from: x.from as string, to: x.to as string, name: str(x.name) || "No classes" }))
+      .sort((a, b) => a.from.localeCompare(b.from)),
+    dayOverrides: arr(r.dayOverrides)
+      .filter((x) => isDate(x.date) && isDay(x.followsDay))
+      .map((x) => ({ date: x.date as string, followsDay: x.followsDay as Weekday, note: str(x.note) || undefined }))
+      .sort((a, b) => a.date.localeCompare(b.date)),
+  };
+}
+
+function toPeriods(v: unknown): Period[] {
+  const ps = arr(v)
+    .map((p) => ({ start: time(p.start), end: time(p.end) }))
+    .filter((p) => p.start && p.end && p.start < p.end);
+  return ps.length ? ps : DEFAULT_PERIODS;
+}
+
+/** From the AI: one or many semesters. */
+export function normalizeCalendar(raw: unknown): ParsedCalendar {
+  const r = obj(raw);
+  let terms = arr(r.terms)
+    .filter((t) => isDate(t.start) && isDate(t.end) && (t.start as string) <= (t.end as string))
+    .map((t, i) => ({ name: str(t.name) || `Semester ${i + 1}`, start: t.start as string, end: t.end as string }))
+    .sort((a, b) => a.start.localeCompare(b.start));
+  if (!terms.length && isDate(r.semesterStart) && isDate(r.semesterEnd))
+    terms = [{ name: "Semester", start: r.semesterStart, end: r.semesterEnd }];
+  return { terms, ...lists(r) };
+}
+
+/** From an exported setup file. */
+export function normalizeAcademic(raw: unknown): AcademicCalendar {
+  const r = obj(raw);
+  return {
+    terms: arr(r.terms).map((t, i) => ({
+      id: str(t.id) || crypto.randomUUID(),
+      name: str(t.name) || `Semester ${i + 1}`,
+      start: isDate(t.start) ? t.start : "",
+      end: isDate(t.end) ? t.end : "",
+      periods: toPeriods(t.periods),
+    })),
+    ...lists(r),
+  };
+}
+
+export function normalizeTimetable(raw: unknown): ParsedTimetable {
+  const r = obj(raw);
+  return {
+    subjects: arr(r.subjects)
+      .filter((s) => str(s.name))
+      .map((s) => ({ name: str(s.name), code: str(s.code) || undefined })),
+    slots: arr(r.slots)
+      .filter((s) => str(s.subject) && isDay(s.day) && time(s.start) && time(s.end))
+      .map((s) => ({
+        subject: str(s.subject),
+        day: s.day as Weekday,
+        start: time(s.start),
+        end: time(s.end),
+        kind: KINDS.includes(s.kind as SlotKind) ? (s.kind as SlotKind) : "lecture",
+      })),
+  };
+}
+</file>
+
+<file path="lib/reminder.ts">
+import { addDays, todayISO } from "./dates";
+import { hasCalendar, slotsOn } from "./attendance";
+import { logKey, type CalendarData, type LogMap, type Slot } from "./types";
+
+const pad = (n: number) => String(n).padStart(2, "0");
+export const nowHHMM = () => {
+  const d = new Date();
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+};
+
+export const unmarkedOn = (cal: CalendarData, slots: Slot[], log: LogMap, date = todayISO()) =>
+  slotsOn(cal, slots, date).filter((s) => !log[logKey(date, s.id)]);
+
+const esc = (s: string) => s.replace(/\\/g, "\\\\").replace(/[,;]/g, (m) => `\\${m}`).replace(/\n/g, "\\n");
+const fold = (line: string) => {
+  if (line.length <= 74) return line;
+  const parts: string[] = [];
+  for (let i = 0; i < line.length; i += 74) parts.push((i ? " " : "") + line.slice(i, i + 74));
+  return parts.join("\r\n");
+};
+
+/** One calendar alarm per remaining class day (holidays, exams and breaks skipped). */
+export function buildReminderIcs(opts: {
+  cal: CalendarData; slots: Slot[]; time: string; termName: string; url: string;
+}) {
+  const { cal, slots, time, termName, url } = opts;
+  const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
+  const hm = time.replace(":", "") + "00";
+  const lines = [
+    "BEGIN:VCALENDAR",
+    "VERSION:2.0",
+    "PRODID:-//BunkWise//Attendance reminders//EN",
+    "CALSCALE:GREGORIAN",
+    "METHOD:PUBLISH",
+    `X-WR-CALNAME:${esc(`BunkWise - ${termName}`)}`,
+  ];
+  let count = 0;
+
+  if (hasCalendar(cal)) {
+    const today = todayISO();
+    let d = today > cal.semesterStart ? today : cal.semesterStart;
+    for (let i = 0; d <= cal.semesterEnd && i < 400; d = addDays(d, 1), i++) {
+      const n = slotsOn(cal, slots, d).length;
+      if (!n) continue;
+      const day = d.replace(/-/g, "");
+      lines.push(
+        "BEGIN:VEVENT",
+        `UID:bunkwise-${day}@bunkwise`, // same UID per day, so re-importing updates instead of duplicating
+        `DTSTAMP:${stamp}`,
+        `DTSTART:${day}T${hm}`, // floating time = the phone's local time
+        "DURATION:PT10M",
+        `SUMMARY:${esc(`Mark attendance - ${n} ${n === 1 ? "class" : "classes"} today`)}`,
+        `DESCRIPTION:${esc(`Open BunkWise: ${url}`)}`,
+        `URL:${url}`,
+        "TRANSP:TRANSPARENT",
+        "BEGIN:VALARM",
+        "ACTION:DISPLAY",
+        "DESCRIPTION:Mark today's attendance in BunkWise",
+        "TRIGGER:PT0M",
+        "END:VALARM",
+        "END:VEVENT",
+      );
+      count++;
+    }
+  }
+  lines.push("END:VCALENDAR");
+  return { ics: lines.map(fold).join("\r\n"), count };
+}
+</file>
+
+<file path="lib/slider-stops.ts">
+import type { SliderStop } from "@/components/preview-slider";
+
+export const TARGET_STOPS: SliderStop[] = [
+  { at: 50, label: "Living on the edge", img: "https://picsum.photos/seed/bw-edge/160" },
+  { at: 65, label: "Calculated risks", img: "https://picsum.photos/seed/bw-risk/160" },
+  { at: 75, label: "The classic 75", img: "https://picsum.photos/seed/bw-classic/160" },
+  { at: 85, label: "Comfortably safe", img: "https://picsum.photos/seed/bw-safe/160" },
+  { at: 95, label: "Front-bench energy", img: "https://picsum.photos/seed/bw-topper/160" },
+];
+</file>
+
+<file path="lib/store.ts">
+"use client";
+import { create } from "zustand";
+import { persist } from "zustand/middleware";
+import { derivePeriods } from "./terms";
+import {
+  DEFAULT_PERIODS, emptyCalendar, logKey,
+  type AcademicCalendar, type LogMap, type MarkStatus, type ParsedCalendar, type ParsedTimetable,
+  type Slot, type Subject, type Term, type Weekday,
+} from "./types";
+
+const uid = () => crypto.randomUUID();
+
+export interface SetupFile {
+  version: 2;
+  calendar: AcademicCalendar;
+  subjects: Omit<Subject, "attended" | "conducted">[];
+  slots: Slot[];
+}
+
+interface State {
+  calendar: AcademicCalendar;
+  subjects: Subject[];
+  slots: Slot[];
+  log: LogMap;
+  target: number;
+  reminder: { enabled: boolean; time: string };
+  setReminder: (p: Partial<{ enabled: boolean; time: string }>) => void;
+  selectedTermId: string | null;
+
+  setTarget: (n: number) => void;
+  selectTerm: (id: string | null) => void;
+
+  applyParsedCalendar: (p: ParsedCalendar) => void;
+  patchCalendar: (p: Partial<Omit<AcademicCalendar, "terms">>) => void;
+  addTerm: () => string;
+  updateTerm: (id: string, patch: Partial<Omit<Term, "id">>) => void;
+  removeTerm: (id: string) => void;
+
+  importTimetable: (termId: string, t: ParsedTimetable) => void;
+  addSubject: (termId: string, name: string) => string;
+  updateSubject: (id: string, patch: Partial<Subject>) => void;
+  removeSubject: (id: string) => void;
+
+  addSlots: (slots: Omit<Slot, "id">[]) => void;
+  updateSlot: (id: string, patch: Partial<Slot>) => void;
+  removeSlot: (id: string) => void;
+  copyDay: (termId: string, from: Weekday, to: Weekday) => void;
+  clearDay: (termId: string, day: Weekday) => void;
+
+  mark: (date: string, slot: Slot, status: MarkStatus | null) => void;
+  exportSetup: () => SetupFile;
+  importSetup: (f: SetupFile) => void;
+  resetAll: () => void;
+}
+
+const delta = (st: MarkStatus | undefined, w: number): [number, number] =>
+  st === "present" ? [w, w] : st === "absent" ? [0, w] : [0, 0];
+
+const subjectIdsOf = (subjects: Subject[], termId: string) =>
+  new Set(subjects.filter((x) => x.termId === termId).map((x) => x.id));
+
+export const useAttendance = create<State>()(
+  persist(
+    (set, get) => ({
+      calendar: emptyCalendar,
+      subjects: [],
+      slots: [],
+      log: {},
+      target: 75,
+      selectedTermId: null,
+      reminder: { enabled: false, time: "18:00" },
+      setReminder: (p) => set((s) => ({ reminder: { ...s.reminder, ...p } })),
+      setTarget: (target) => set({ target }),
+      selectTerm: (selectedTermId) => set({ selectedTermId }),
+
+      applyParsedCalendar: (p) =>
+        set((s) => {
+          const used = new Set<string>();
+          const terms: Term[] = p.terms.map((t, i) => {
+            const byName = s.calendar.terms.find((x) => !used.has(x.id) && x.name.toLowerCase() === t.name.toLowerCase());
+            const byIndex = s.calendar.terms[i] && !used.has(s.calendar.terms[i].id) ? s.calendar.terms[i] : undefined;
+            const match = byName ?? byIndex;
+            if (match) {
+              used.add(match.id);
+              return { ...match, name: t.name, start: t.start, end: t.end };
+            }
+            return { id: uid(), name: t.name, start: t.start, end: t.end, periods: DEFAULT_PERIODS };
+          });
+          // Never silently drop a semester that already has classes in it
+          const leftovers = s.calendar.terms.filter(
+            (x) => !used.has(x.id) && s.subjects.some((sub) => sub.termId === x.id),
+          );
+          return {
+            calendar: {
+              terms: [...terms, ...leftovers].sort((a, b) => (a.start || "9999").localeCompare(b.start || "9999")),
+              holidays: p.holidays,
+              noClassRanges: p.noClassRanges,
+              dayOverrides: p.dayOverrides,
+            },
+            selectedTermId: null,
+          };
+        }),
+
+      patchCalendar: (p) => set((s) => ({ calendar: { ...s.calendar, ...p } })),
+
+      addTerm: () => {
+        const id = uid();
+        set((s) => ({
+          calendar: {
+            ...s.calendar,
+            terms: [...s.calendar.terms, { id, name: `Semester ${s.calendar.terms.length + 1}`, start: "", end: "", periods: DEFAULT_PERIODS }],
+          },
+          selectedTermId: id,
+        }));
+        return id;
+      },
+      updateTerm: (id, patch) =>
+        set((s) => ({ calendar: { ...s.calendar, terms: s.calendar.terms.map((t) => (t.id === id ? { ...t, ...patch } : t)) } })),
+      removeTerm: (id) =>
+        set((s) => {
+          const ids = subjectIdsOf(s.subjects, id);
+          return {
+            calendar: { ...s.calendar, terms: s.calendar.terms.filter((t) => t.id !== id) },
+            subjects: s.subjects.filter((x) => x.termId !== id),
+            slots: s.slots.filter((x) => !ids.has(x.subjectId)),
+            selectedTermId: s.selectedTermId === id ? null : s.selectedTermId,
+          };
+        }),
+
+      importTimetable: (termId, t) =>
+        set((s) => {
+          const mine = s.subjects.filter((x) => x.termId === termId);
+          const oldIds = new Set(mine.map((x) => x.id));
+          const byName = new Map(mine.map((x) => [x.name.toLowerCase(), x]));
+          const idFor = (name: string, code?: string) => {
+            const key = name.trim().toLowerCase();
+            let sub = byName.get(key);
+            if (!sub) {
+              sub = { id: uid(), termId, name: name.trim(), code, attended: 0, conducted: 0 };
+              byName.set(key, sub);
+              mine.push(sub);
+            }
+            return sub.id;
+          };
+          t.subjects.forEach((x) => idFor(x.name, x.code));
+          const newSlots: Slot[] = t.slots.map((x) => ({
+            id: uid(), subjectId: idFor(x.subject), day: x.day, start: x.start, end: x.end, kind: x.kind, weight: 1,
+          }));
+          return {
+            subjects: [...s.subjects.filter((x) => x.termId !== termId), ...mine],
+            slots: [...s.slots.filter((x) => !oldIds.has(x.subjectId)), ...newSlots],
+            calendar: {
+              ...s.calendar,
+              terms: s.calendar.terms.map((x) => (x.id === termId ? { ...x, periods: derivePeriods(newSlots) } : x)),
+            },
+          };
+        }),
+
+      addSubject: (termId, name) => {
+        const id = uid();
+        set((s) => ({ subjects: [...s.subjects, { id, termId, name, attended: 0, conducted: 0 }] }));
+        return id;
+      },
+      updateSubject: (id, patch) =>
+        set((s) => ({ subjects: s.subjects.map((x) => (x.id === id ? { ...x, ...patch } : x)) })),
+      removeSubject: (id) =>
+        set((s) => ({
+          subjects: s.subjects.filter((x) => x.id !== id),
+          slots: s.slots.filter((x) => x.subjectId !== id),
+        })),
+
+      addSlots: (slots) => set((s) => ({ slots: [...s.slots, ...slots.map((x) => ({ ...x, id: uid() }))] })),
+      updateSlot: (id, patch) =>
+        set((s) => ({ slots: s.slots.map((x) => (x.id === id ? { ...x, ...patch } : x)) })),
+      removeSlot: (id) => set((s) => ({ slots: s.slots.filter((x) => x.id !== id) })),
+      copyDay: (termId, from, to) =>
+        set((s) => {
+          const ids = subjectIdsOf(s.subjects, termId);
+          const kept = s.slots.filter((x) => !(ids.has(x.subjectId) && x.day === to));
+          const copies = s.slots
+            .filter((x) => ids.has(x.subjectId) && x.day === from)
+            .map((x) => ({ ...x, id: uid(), day: to }));
+          return { slots: [...kept, ...copies] };
+        }),
+      clearDay: (termId, day) =>
+        set((s) => {
+          const ids = subjectIdsOf(s.subjects, termId);
+          return { slots: s.slots.filter((x) => !(ids.has(x.subjectId) && x.day === day)) };
+        }),
+
+      mark: (date, slot, status) =>
+        set((s) => {
+          const key = logKey(date, slot.id);
+          const [pa, pc] = delta(s.log[key], slot.weight);
+          const [na, nc] = delta(status ?? undefined, slot.weight);
+          const subjects = s.subjects.map((x) =>
+            x.id === slot.subjectId
+              ? { ...x, attended: Math.max(0, x.attended - pa + na), conducted: Math.max(0, x.conducted - pc + nc) }
+              : x,
+          );
+          const log = { ...s.log };
+          if (status) log[key] = status;
+          else delete log[key];
+          return { subjects, log };
+        }),
+
+      exportSetup: () => {
+        const s = get();
+        return {
+          version: 2,
+          calendar: s.calendar,
+          subjects: s.subjects.map(({ id, termId, name, code }) => ({ id, termId, name, code })),
+          slots: s.slots,
+        };
+      },
+      importSetup: (f) =>
+        set({
+          calendar: f.calendar,
+          subjects: f.subjects.map((x) => ({ ...x, attended: 0, conducted: 0 })),
+          slots: f.slots,
+          log: {},
+          selectedTermId: null,
+        }),
+      resetAll: () =>
+        set({ calendar: emptyCalendar, subjects: [], slots: [], log: {}, target: 75, selectedTermId: null }),
+    }),
+    {
+      name: "bunkwise-v1",
+      version: 2,
+      // Move single-semester data from the first version into one term
+      migrate: (persisted, version) => {
+        const p = (persisted ?? {}) as Record<string, unknown>;
+        if (version >= 2) return p as unknown as State;
+        const old = (p.calendar ?? {}) as Partial<AcademicCalendar> & { semesterStart?: string; semesterEnd?: string };
+        const subjects = (p.subjects as Omit<Subject, "termId">[] | undefined) ?? [];
+        const slots = (p.slots as Slot[] | undefined) ?? [];
+        const termId = uid();
+        const hasData = Boolean(old.semesterStart || subjects.length);
+        return {
+          ...p,
+          calendar: {
+            terms: hasData
+              ? [{ id: termId, name: "Current semester", start: old.semesterStart ?? "", end: old.semesterEnd ?? "", periods: derivePeriods(slots) }]
+              : [],
+            holidays: old.holidays ?? [],
+            noClassRanges: old.noClassRanges ?? [],
+            dayOverrides: old.dayOverrides ?? [],
+          },
+          subjects: subjects.map((x) => ({ ...x, termId })),
+          slots,
+          selectedTermId: null,
+        } as unknown as State;
+      },
+    },
+  ),
+);
+</file>
+
+<file path="lib/terms.ts">
+import { todayISO } from "./dates";
+import { DEFAULT_PERIODS, type AcademicCalendar, type CalendarData, type Period, type Term } from "./types";
+
+export const sortTerms = (terms: Term[]) =>
+  [...terms].sort((a, b) => (a.start || "9999").localeCompare(b.start || "9999"));
+
+/** The semester running today, else the next one, else the latest. */
+export function currentTerm(terms: Term[], today = todayISO()): Term | undefined {
+  const dated = sortTerms(terms).filter((t) => t.start && t.end);
+  return (
+    dated.find((t) => today >= t.start && today <= t.end) ??
+    dated.find((t) => t.start > today) ??
+    dated.at(-1) ??
+    terms[0]
+  );
+}
+
+export function resolveCalendar(cal: AcademicCalendar, term?: Term): CalendarData {
+  return {
+    semesterStart: term?.start ?? "",
+    semesterEnd: term?.end ?? "",
+    holidays: cal.holidays,
+    noClassRanges: cal.noClassRanges,
+    dayOverrides: cal.dayOverrides,
+  };
+}
+
+/** Build bell-timing periods from imported classes (skips gaps like lunch). */
+export function derivePeriods(slots: { start: string; end: string }[]): Period[] {
+  if (!slots.length) return DEFAULT_PERIODS;
+  const points = [...new Set(slots.flatMap((s) => [s.start, s.end]))].sort();
+  const out: Period[] = [];
+  for (let i = 0; i < points.length - 1; i++) {
+    const [a, b] = [points[i], points[i + 1]];
+    if (slots.some((s) => s.start < b && s.end > a)) out.push({ start: a, end: b });
+  }
+  return out.length ? out : DEFAULT_PERIODS;
+}
+</file>
+
+<file path="lib/types.ts">
+export type Weekday = 0 | 1 | 2 | 3 | 4 | 5 | 6; // 0 = Sunday
+export type SlotKind = "lecture" | "lab" | "tutorial";
+export type MarkStatus = "present" | "absent" | "cancelled";
+
+export interface Period { start: string; end: string }
+export interface Term { id: string; name: string; start: string; end: string; periods: Period[] }
+
+export interface Subject { id: string; termId: string; name: string; code?: string; attended: number; conducted: number }
+export interface Slot { id: string; subjectId: string; day: Weekday; start: string; end: string; kind: SlotKind; weight: number }
+
+export interface Holiday { date: string; name: string }
+export interface NoClassRange { from: string; to: string; name: string }
+export interface DayOverride { date: string; followsDay: Weekday; note?: string }
+
+/** What's stored: the whole academic year. */
+export interface AcademicCalendar {
+  terms: Term[];
+  holidays: Holiday[];
+  noClassRanges: NoClassRange[];
+  dayOverrides: DayOverride[];
+}
+
+/** One semester's view of the calendar — what lib/attendance.ts works with. */
+export interface CalendarData {
+  semesterStart: string;
+  semesterEnd: string;
+  holidays: Holiday[];
+  noClassRanges: NoClassRange[];
+  dayOverrides: DayOverride[];
+}
+
+export interface ParsedCalendar extends Omit<AcademicCalendar, "terms"> {
+  terms: { name: string; start: string; end: string }[];
+}
+
+export interface ParsedTimetable {
+  subjects: { name: string; code?: string }[];
+  slots: { subject: string; day: Weekday; start: string; end: string; kind: SlotKind }[];
+}
+
+export type LogMap = Record<string, MarkStatus>;
+export const logKey = (date: string, slotId: string) => `${date}|${slotId}`;
+
+export const emptyCalendar: AcademicCalendar = { terms: [], holidays: [], noClassRanges: [], dayOverrides: [] };
+
+export const DEFAULT_PERIODS: Period[] = [
+  { start: "09:00", end: "10:00" }, { start: "10:00", end: "11:00" }, { start: "11:00", end: "12:00" },
+  { start: "12:00", end: "13:00" }, { start: "14:00", end: "15:00" }, { start: "15:00", end: "16:00" },
+  { start: "16:00", end: "17:00" },
+];
+</file>
+
+<file path="lib/use-hydrated.ts">
+"use client";
+import { useEffect, useState } from "react";
+
+export function useHydrated() {
+  const [ready, setReady] = useState(false);
+  useEffect(() => setReady(true), []);
+  return ready;
+}
+</file>
+
+<file path="lib/use-term-view.ts">
+"use client";
+import { useMemo } from "react";
+import { useAttendance } from "./store";
+import { currentTerm, resolveCalendar } from "./terms";
+
+/** The semester being viewed, with its calendar, subjects and classes. */
+export function useTermView() {
+  const calendar = useAttendance((s) => s.calendar);
+  const allSubjects = useAttendance((s) => s.subjects);
+  const allSlots = useAttendance((s) => s.slots);
+  const selectedId = useAttendance((s) =>
+    (s as typeof s & { selectedTermId?: string }).selectedTermId,
+  );
+
+  return useMemo(() => {
+    const terms = (calendar as typeof calendar & { terms?: Parameters<typeof currentTerm>[0] }).terms ?? [];
+    const term = terms.find((t) => t.id === selectedId) ?? currentTerm(terms);
+    const subjects = term ? allSubjects.filter((s) => s.termId === term.id) : [];
+    const ids = new Set(subjects.map((s) => s.id));
+    const slots = allSlots.filter((s) => ids.has(s.subjectId));
+    return { term, cal: resolveCalendar(calendar as unknown as Parameters<typeof resolveCalendar>[0], term), subjects, slots };
+  }, [calendar, allSubjects, allSlots, selectedId]);
+}
+</file>
+
+<file path="lib/utils.ts">
+import { clsx, type ClassValue } from "clsx";
+import { twMerge } from "tailwind-merge";
+
+export const cn = (...inputs: ClassValue[]) => twMerge(clsx(inputs));
+export const clamp = (n: number, min: number, max: number) => Math.min(max, Math.max(min, n));
+</file>
+
+<file path="next.config.ts">
+import type { NextConfig } from "next";
+
+const nextConfig: NextConfig = {
+  /* config options here */
+  cacheComponents: true,
+  partialPrefetching: true,
+  turbopack: {
+    rules: {
+      "*.css": {
+        loaders: ["@tailwindcss/turbopack"],
+        as: "*.css",
+      },
+    },
+  },
+};
+
+export default nextConfig;
+</file>
+
+<file path="app/globals.css">
+@import "tailwindcss";
+
+:root { color-scheme: dark; }
+html { scroll-behavior: smooth; }
+body { font-family: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif; }
+</file>
+
+<file path="app/layout.tsx">
+import type { Metadata } from "next";
+import { Geist } from "next/font/google";
+import { NavbarUnderline } from "@/components/navbar-underline";
+import "./globals.css";
+import { ReminderBanner, ReminderCard } from "@/components/dashboard/reminder";
+import { ReminderWatcher } from "@/components/reminder-watcher";
+
+const geist = Geist({ subsets: ["latin"], variable: "--font-geist-sans" });
+
+export const metadata: Metadata = {
+  title: "BunkWise — smart attendance calculator",
+  description: "Upload your academic calendar and timetable. Know exactly how many classes you can skip.",
+};
+
+export default function RootLayout({ children }: { children: React.ReactNode }) {
+  return (
+    <html lang="en" className={geist.variable}>
+      <body className="min-h-dvh bg-neutral-950 text-neutral-100 antialiased">
+        <NavbarUnderline />
+        <ReminderWatcher />
+        {children}
+      </body>
+    </html>
+  );
+}
+</file>
+
+<file path="app/page.tsx">
+import Link from "next/link";
+import { CalendarDays, Calculator, CheckSquare, Share2, ShieldCheck, Sparkles, Table2 } from "lucide-react";
+import { HeroDemo } from "@/components/landing/hero-demo";
+import { ReminderBanner, ReminderCard } from "@/components/dashboard/reminder";
+
+const FEATURES = [
+  { icon: Sparkles, title: "Reads your calendar", body: "Upload the college calendar PDF. Holidays, exams, breaks and swapped Saturdays are picked up for you." },
+  { icon: Table2, title: "Timetable to schedule", body: "Snap a photo of the timetable. Every lecture and lab, including your own batch, becomes a weekly schedule." },
+  { icon: Calculator, title: "Exact bunk maths", body: "See how many classes you can skip, how many you must attend, and the best % you can still reach." },
+  { icon: CalendarDays, title: "Bunk planner", body: "Pick a day off and see the effect on every subject before you take it." },
+  { icon: CheckSquare, title: "One-tap tracking", body: "Mark present, absent or cancelled after class. Missed a few days? Go back and fill them in." },
+  { icon: Share2, title: "Share with your class", body: "One person sets it up and exports a file. Classmates import it in seconds." },
+  { icon: ShieldCheck, title: "No login", body: "Attendance data stays in your browser. Uploads are read once and not stored." },
+];
+
+const STEPS = [
+  { title: "Upload the academic calendar", body: "PDF or photo. Check the dates it found and fix anything.", img: "https://picsum.photos/seed/bw-step1/800/500" },
+  { title: "Upload your timetable", body: "Add your batch (e.g. B2) so only your labs are counted.", img: "https://picsum.photos/seed/bw-step2/800/500" },
+  { title: "Enter today's numbers", body: "Copy attended / conducted from the college portal once. Then just tap after each class.", img: "https://picsum.photos/seed/bw-step3/800/500" },
+];
+
+const FAQS = [
+  { q: "How is the safe-to-skip number calculated?", a: "It counts every class left in the semester from your timetable, removes holidays, exams and breaks, applies swapped days, and works out how many you can miss while ending at or above your target." },
+  { q: "My college counts a lab as 2 classes.", a: "In Setup, set that slot to count as ×2 (or ×3). Every calculation uses the weight." },
+  { q: "Is my data stored anywhere?", a: "Attendance and settings live in your browser's local storage. Uploaded files are sent once to be read and are not saved." },
+  { q: "What if the AI reads something wrong?", a: "Everything it extracts appears in editable lists. Fix, add or delete entries before using the dashboard." },
+  { q: "I switched phones. Can I move my data?", a: "Use Export on the setup page, then Import on the new device." },
+];
+
+export default function Home() {
+  return (
+    <main className="mx-auto max-w-5xl px-4">
+      <section id="home" className="grid scroll-mt-28 items-center gap-10 py-20 md:grid-cols-2">
+        <div>
+          <span className="rounded-full border border-violet-500/30 bg-violet-500/10 px-3 py-1 text-xs text-violet-300">
+            No login · free · works with any college
+          </span>
+          <h1 className="mt-5 text-4xl font-semibold tracking-tight md:text-5xl">
+            Know exactly how many classes you can skip.
+          </h1>
+          <p className="mt-4 text-neutral-400">
+            Upload your academic calendar and timetable. BunkWise counts every remaining class, holiday and exam
+            and tells you where you stand, subject by subject.
+          </p>
+          <div className="mt-8 flex gap-3">
+            <Link href="/setup" className="rounded-lg bg-white px-4 py-2 text-sm font-medium text-neutral-900 hover:bg-neutral-200">
+              Set up in 2 minutes
+            </Link>
+            <Link href="/#how" className="rounded-lg border border-white/10 px-4 py-2 text-sm hover:bg-white/5">
+              How it works
+            </Link>
+          </div>
+        </div>
+        <HeroDemo />
+      </section>
+
+      <section id="features" className="scroll-mt-28 py-20">
+        <h2 className="text-3xl font-semibold tracking-tight">Everything a 75% survivor needs</h2>
+        <div className="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {FEATURES.map(({ icon: Icon, title, body }) => (
+            <div key={title} className="rounded-2xl border border-white/10 bg-neutral-900/50 p-5 transition-colors hover:border-violet-500/40">
+              <Icon className="size-5 text-violet-400" />
+              <h3 className="mt-3 font-medium">{title}</h3>
+              <p className="mt-1 text-sm text-neutral-400">{body}</p>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <section id="how" className="scroll-mt-28 py-20">
+        <h2 className="text-3xl font-semibold tracking-tight">How it works</h2>
+        <div className="mt-10 grid gap-6 md:grid-cols-3">
+          {STEPS.map((s, i) => (
+            <div key={s.title} className="overflow-hidden rounded-2xl border border-white/10 bg-neutral-900/50">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={s.img} alt="" className="aspect-[8/5] w-full object-cover opacity-80" />
+              <div className="p-5">
+                <span className="text-xs text-violet-400">Step {i + 1}</span>
+                <h3 className="mt-1 font-medium">{s.title}</h3>
+                <p className="mt-1 text-sm text-neutral-400">{s.body}</p>
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <section id="faq" className="scroll-mt-28 py-20">
+        <h2 className="text-3xl font-semibold tracking-tight">FAQ</h2>
+        <div className="mt-8 divide-y divide-white/10 rounded-2xl border border-white/10">
+          {FAQS.map((f) => (
+            <details key={f.q} className="group p-5">
+              <summary className="cursor-pointer list-none font-medium marker:hidden">
+                {f.q}
+                <span className="float-right text-neutral-500 transition-transform group-open:rotate-45">+</span>
+              </summary>
+              <p className="mt-2 text-sm text-neutral-400">{f.a}</p>
+            </details>
+          ))}
+        </div>
+      </section>
+
+      <footer className="border-t border-white/10 py-10 text-center text-sm text-neutral-500">
+        BunkWise · built by students, for students
+      </footer>
+    </main>
+  );
+}
+</file>
+
+<file path="package.json">
+{
+  "name": "bunkwise",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "eslint"
+  },
+  "dependencies": {
+    "clsx": "^2.1.1",
+    "lucide-react": "^1.88.0",
+    "motion": "^15.0.1",
+    "next": "16.5.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "tailwind-merge": "^3.7.3",
+    "zustand": "^5.1.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/turbopack": "4.3.3",
+    "@types/node": "^20",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "eslint": "^10",
+    "eslint-config-next": "16.5.0",
+    "tailwindcss": "4.3.3",
+    "typescript": "^5"
+  }
+}
+</file>
+
+</files>

@@ -99,7 +99,7 @@ export function SlotDialog({ termId, periods, draft: initial, onClose }: {
             {WEEK.map((day) => (
               <button key={day} type="button" onClick={() => toggleDay(day)} aria-pressed={d.days.includes(day)}
                 className={cn("rounded-lg px-2.5 py-1 text-xs",
-                  d.days.includes(day) ? "bg-violet-500 text-white" : "border border-white/10 text-neutral-400 hover:bg-white/5")}>
+                  d.days.includes(day) ? "bg-violet-500 text-neutral-950" : "border border-white/10 text-neutral-400 hover:bg-white/5")}>
                 {DAYS[day]}
               </button>
             ))}
@@ -109,7 +109,11 @@ export function SlotDialog({ termId, periods, draft: initial, onClose }: {
         <div className="space-y-1 text-sm">
           <span className="text-neutral-400">Time</span>
           <div className="flex flex-wrap items-center gap-2">
-            <select value={d.start} onChange={(e) => setD({ ...d, start: e.target.value })} className={field} aria-label="Start">
+            <select value={d.start} onChange={(e) => {
+              const start = e.target.value;
+              const next = times.find((t) => t > start);
+              setD({ ...d, start, end: start >= d.end && next ? next : d.end });
+            }} className={field} aria-label="Start">
               {times.map((t) => <option key={t} value={t}>{t}</option>)}
             </select>
             <span>–</span>

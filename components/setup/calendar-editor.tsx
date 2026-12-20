@@ -20,7 +20,7 @@ export function CalendarEditor() {
   const [o, setO] = useState<{ date: string; followsDay: Weekday }>({ date: "", followsDay: 1 });
 
   return (
-    <div className="grid gap-5 md:grid-cols-2">
+    <div className="grid min-w-0 gap-5 md:grid-cols-2">
       <Block title="Semesters" className="md:col-span-2"
         hint="First and last day of classes for each semester. A full-year calendar fills in all of them.">
         {sortTerms(cal.terms).map((t) => (
@@ -49,7 +49,7 @@ export function CalendarEditor() {
           <Row key={x.date + i} left={formatDate(x.date)} right={x.name}
             onRemove={() => patch({ holidays: cal.holidays.filter((_, j) => j !== i) })} />
         ))}
-        <form className="flex gap-2" onSubmit={(e) => {
+        <form className="flex flex-wrap gap-2" onSubmit={(e) => {
           e.preventDefault();
           if (!h.date) return;
           patch({ holidays: [...cal.holidays, { date: h.date, name: h.name || "Holiday" }].sort((a, b) => a.date.localeCompare(b.date)) });
@@ -103,10 +103,10 @@ export function CalendarEditor() {
 
 function Block({ title, hint, className, children }: { title: string; hint?: string; className?: string; children: ReactNode }) {
   return (
-    <div className={cn("space-y-2 rounded-xl border border-white/5 bg-white/[0.02] p-4", className)}>
+    <div className={cn("min-w-0 space-y-2 rounded-xl border border-white/5 bg-white/[0.02] p-4", className)}>
       <p className="text-sm font-medium">{title}</p>
       {hint && <p className="text-xs text-neutral-500">{hint}</p>}
-      <div className="max-h-72 space-y-1 overflow-y-auto">{children}</div>
+      <div className="max-h-72 min-w-0 space-y-1 overflow-y-auto">{children}</div>
     </div>
   );
 }

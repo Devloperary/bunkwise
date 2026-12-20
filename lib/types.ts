@@ -3,7 +3,7 @@ export type SlotKind = "lecture" | "lab" | "tutorial";
 export type MarkStatus = "present" | "absent" | "cancelled";
 
 export interface Period { start: string; end: string }
-export interface Term { id: string; name: string; start: string; end: string; periods: Period[] }
+export interface Term { id: string; name: string; start: string; end: string; periods: Period[]; countedUpTo?: string }
 
 export interface Subject { id: string; termId: string; name: string; code?: string; attended: number; conducted: number }
 export interface Slot { id: string; subjectId: string; day: Weekday; start: string; end: string; kind: SlotKind; weight: number }
@@ -24,6 +24,7 @@ export interface AcademicCalendar {
 export interface CalendarData {
   semesterStart: string;
   semesterEnd: string;
+  countedUpTo?: string;
   holidays: Holiday[];
   noClassRanges: NoClassRange[];
   dayOverrides: DayOverride[];
@@ -38,7 +39,8 @@ export interface ParsedTimetable {
   slots: { subject: string; day: Weekday; start: string; end: string; kind: SlotKind }[];
 }
 
-export type LogMap = Record<string, MarkStatus>;
+export interface LogEntry { status: MarkStatus; weight: number; subjectId: string }
+export type LogMap = Record<string, LogEntry>;
 export const logKey = (date: string, slotId: string) => `${date}|${slotId}`;
 
 export const emptyCalendar: AcademicCalendar = { terms: [], holidays: [], noClassRanges: [], dayOverrides: [] };

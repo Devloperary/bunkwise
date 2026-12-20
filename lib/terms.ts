@@ -19,6 +19,7 @@ export function resolveCalendar(cal: AcademicCalendar, term?: Term): CalendarDat
   return {
     semesterStart: term?.start ?? "",
     semesterEnd: term?.end ?? "",
+    countedUpTo: term?.countedUpTo,
     holidays: cal.holidays,
     noClassRanges: cal.noClassRanges,
     dayOverrides: cal.dayOverrides,

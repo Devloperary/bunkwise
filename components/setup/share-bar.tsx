@@ -1,8 +1,8 @@
 "use client";
 import { useRef, useState } from "react";
 import { Download, RotateCcw, Upload } from "lucide-react";
-import { useAttendance, type SetupFile } from "@/lib/store";
-import { normalizeAcademic } from "@/lib/normalize";
+import { useAttendance } from "@/lib/store";
+import { normalizeSetup } from "@/lib/normalize";
 import { Button } from "@/components/ui";
 
 export function ShareBar() {
@@ -12,22 +12,23 @@ export function ShareBar() {
   const fileRef = useRef<HTMLInputElement>(null);
   const [msg, setMsg] = useState("");
 
-  const download = () => {
-    const blob = new Blob([JSON.stringify(exportSetup(), null, 2)], { type: "application/json" });
+  const download = (full: boolean) => {
+    const blob = new Blob([JSON.stringify(exportSetup(full), null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = "bunkwise-setup.json";
+    a.download = full ? "bunkwise-backup.json" : "bunkwise-setup.json";
     a.click();
     URL.revokeObjectURL(url);
   };
 
   const onImport = async (f: File) => {
     try {
-      const data = JSON.parse(await f.text()) as SetupFile;
-      if (data?.version !== 2 || !Array.isArray(data.subjects) || !Array.isArray(data.slots)) throw new Error();
-      importSetup({ ...data, calendar: normalizeAcademic(data.calendar) });
-      setMsg("Imported every semester. Now enter your own attended / conducted numbers.");
+      const data = normalizeSetup(JSON.parse(await f.text()));
+      const subjectCount = useAttendance.getState().subjects.length;
+      if (subjectCount > 0 && !confirm("Replace all BunkWise data on this device?")) return;
+      importSetup(data);
+      setMsg("Imported every semester and saved the setup.");
     } catch {
       setMsg("That doesn't look like a BunkWise setup file.");
     }
@@ -35,7 +36,8 @@ export function ShareBar() {
 
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <Button variant="ghost" onClick={download}><Download className="size-4" /> Export for classmates</Button>
+      <Button variant="ghost" onClick={() => download(false)}><Download className="size-4" /> Share with classmates</Button>
+      <Button variant="ghost" onClick={() => download(true)}><Download className="size-4" /> Full backup</Button>
       <Button variant="ghost" onClick={() => fileRef.current?.click()}><Upload className="size-4" /> Import setup</Button>
       <input ref={fileRef} type="file" accept="application/json" hidden
         onChange={(e) => { const f = e.target.files?.[0]; if (f) onImport(f); e.target.value = ""; }} />

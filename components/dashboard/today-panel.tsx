@@ -15,7 +15,7 @@ const OPTIONS: { k: MarkStatus; label: string; on: string }[] = [
   { k: "cancelled", label: "Cancelled", on: "bg-neutral-500/20 text-neutral-200" },
 ];
 
-export function TodayPanel() {
+export function TodayPanel({ initialDate }: { initialDate?: string } = {}) {
   const { cal, slots, subjects } = useTermView(); // selected semester only
   const log = useAttendance((s) => s.log);
   const mark = useAttendance((s) => s.mark);
@@ -23,6 +23,7 @@ export function TodayPanel() {
 
   // Start on today, but stay inside this semester's dates
   const [date, setDate] = useState(() => {
+    if (initialDate) return initialDate;
     if (cal.semesterEnd && today > cal.semesterEnd) return cal.semesterEnd;
     if (cal.semesterStart && today < cal.semesterStart) return cal.semesterStart;
     return today;
@@ -33,6 +34,7 @@ export function TodayPanel() {
   const nameOf = (id: string) => subjects.find((s) => s.id === id)?.name ?? "?";
   const unmarked = list.filter((s) => !log[logKey(date, s.id)]);
   const isFuture = date > today;
+  const blockedByCutoff = Boolean(cal.countedUpTo && date <= cal.countedUpTo);
 
   return (
     <Card className="space-y-4">
@@ -49,6 +51,9 @@ export function TodayPanel() {
       </div>
 
       {info.note && <p className="text-xs text-amber-300">{info.note}</p>}
+      {blockedByCutoff && (
+        <p className="text-xs text-amber-300">Marking is disabled on or before the portal cutoff ({formatDate(cal.countedUpTo!)}).</p>
+      )}
 
       {list.length === 0 ? (
         <p className="py-6 text-center text-sm text-neutral-500">No classes {date === today ? "today" : "on this day"}.</p>
@@ -67,9 +72,9 @@ export function TodayPanel() {
                   </div>
                   <div className="flex gap-1">
                     {OPTIONS.map((o) => (
-                      <button key={o.k} disabled={isFuture} onClick={() => mark(date, s, st === o.k ? null : o.k)}
-                        className={cn("rounded-md px-2 py-1 text-xs disabled:opacity-40",
-                          st === o.k ? o.on : "text-neutral-400 hover:bg-white/5")}>
+                      <button key={o.k} disabled={isFuture || blockedByCutoff} onClick={() => mark(date, s, st?.status === o.k ? null : o.k)}
+                        className={cn("rounded-md px-2 py-1 text-xs transition duration-150 active:scale-90 motion-reduce:active:scale-100 disabled:opacity-40",
+                          st?.status === o.k ? o.on : "text-neutral-400 hover:bg-white/5")}>
                         {o.label}
                       </button>
                     ))}
@@ -78,7 +83,7 @@ export function TodayPanel() {
               );
             })}
           </ul>
-          {unmarked.length > 0 && !isFuture && (
+          {unmarked.length > 0 && !isFuture && !blockedByCutoff && (
             <Button variant="ghost" className="w-full" onClick={() => unmarked.forEach((s) => mark(date, s, "present"))}>
               Mark remaining as present
             </Button>

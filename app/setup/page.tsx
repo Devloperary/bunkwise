@@ -76,7 +76,7 @@ function Step({ n, title, desc, children }: { n: number; title: string; desc: st
   return (
     <Card className="space-y-5">
       <div className="flex gap-3">
-        <span className="grid size-7 shrink-0 place-items-center rounded-full bg-violet-500 text-sm font-semibold">{n}</span>
+        <span className="grid size-7 shrink-0 place-items-center rounded-full bg-violet-500 text-neutral-950 text-sm font-semibold">{n}</span>
         <div>
           <h2 className="font-semibold">{title}</h2>
           <p className="text-sm text-neutral-400">{desc}</p>

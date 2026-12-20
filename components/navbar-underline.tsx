@@ -46,7 +46,7 @@ export function NavbarUnderline() {
     <header className="sticky top-4 z-50 mx-auto w-full max-w-5xl px-4">
       <nav className="flex items-center justify-between rounded-2xl border border-white/10 bg-neutral-900/80 px-4 py-3 backdrop-blur-md">
         <Link href="/" className="flex items-center gap-2 font-semibold">
-          <span className="grid size-7 place-items-center rounded-lg bg-violet-500">
+          <span className="grid size-7 place-items-center rounded-lg bg-violet-500 text-neutral-950">
             <CalendarCheck className="size-4" />
           </span>
           BunkWise

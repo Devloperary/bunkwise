@@ -34,7 +34,8 @@ function eachDay(from: string, to: string, fn: (d: string) => void) {
 export function remainingWeights(cal: CalendarData, slots: Slot[], log: LogMap, from = todayISO()) {
   const out: Record<string, number> = {};
   if (!hasCalendar(cal)) return out;
-  const start = from > cal.semesterStart ? from : cal.semesterStart;
+  const cutoffStart = cal.countedUpTo ? addDays(cal.countedUpTo, 1) : cal.semesterStart;
+  const start = [from, cal.semesterStart, cutoffStart].sort().at(-1) ?? cal.semesterStart;
   eachDay(start, cal.semesterEnd, (d) => {
     for (const s of slotsOn(cal, slots, d))
       if (!log[logKey(d, s.id)]) out[s.subjectId] = (out[s.subjectId] ?? 0) + s.weight;
@@ -44,16 +45,20 @@ export function remainingWeights(cal: CalendarData, slots: Slot[], log: LogMap, 
 
 export function weightsOnDates(cal: CalendarData, slots: Slot[], log: LogMap, dates: string[]) {
   const out: Record<string, number> = {};
-  for (const d of dates)
+  for (const d of dates) {
+    if (cal.countedUpTo && d <= cal.countedUpTo) continue;
     for (const s of slotsOn(cal, slots, d))
       if (!log[logKey(d, s.id)]) out[s.subjectId] = (out[s.subjectId] ?? 0) + s.weight;
+  }
   return out;
 }
 
 export function teachingDaysLeft(cal: CalendarData, slots: Slot[], from = todayISO()) {
   let n = 0;
   if (!hasCalendar(cal)) return 0;
-  eachDay(from > cal.semesterStart ? from : cal.semesterStart, cal.semesterEnd, (d) => {
+  const cutoffStart = cal.countedUpTo ? addDays(cal.countedUpTo, 1) : cal.semesterStart;
+  const start = [from, cal.semesterStart, cutoffStart].sort().at(-1) ?? cal.semesterStart;
+  eachDay(start, cal.semesterEnd, (d) => {
     if (slotsOn(cal, slots, d).length) n++;
   });
   return n;
@@ -71,7 +76,7 @@ export function computeStats(attended: number, conducted: number, remaining: num
   const pct = c > 0 ? (a / c) * 100 : 100;
   const maxPct = c + R > 0 ? ((a + R) / (c + R)) * 100 : 100;
   const canSkipTotal = clamp(Math.floor(a + R - t * (c + R) + 1e-9), 0, R);
-  const canSkipNow = pct >= target ? Math.max(0, Math.floor((a - t * c) / t + 1e-9)) : 0;
+  const canSkipNow = pct >= target ? clamp(Math.floor((a - t * c) / t + 1e-9), 0, R) : 0;
   const needNow = pct >= target ? 0 : Math.max(0, Math.ceil((t * c - a) / (1 - t) - 1e-9));
   const status: Status =
     maxPct + 1e-9 < target ? "lost" : pct < target ? "danger" : pct < target + 5 ? "warning" : "safe";
@@ -90,7 +95,9 @@ export function safeBunkDays(
   if (!hasCalendar(cal)) return out;
   const remaining = remainingWeights(cal, slots, log, from);
   const byId = new Map(subjects.map((s) => [s.id, s]));
-  eachDay(from, addDays(from, lookahead), (d) => {
+  const cutoffStart = cal.countedUpTo ? addDays(cal.countedUpTo, 1) : cal.semesterStart;
+  const effectiveFrom = [from, cutoffStart].sort().at(-1) ?? from;
+  eachDay(effectiveFrom, addDays(effectiveFrom, lookahead), (d) => {
     if (d > cal.semesterEnd) return;
     const skip = weightsOnDates(cal, slots, log, [d]);
     const ids = Object.keys(skip);
@@ -112,4 +119,15 @@ export function upcomingBreaks(cal: CalendarData, from = todayISO(), n = 5) {
     .filter((b) => b.to >= from)
     .sort((a, b) => a.from.localeCompare(b.from))
     .slice(0, n);
+}
+
+export function marksBySubject(log: LogMap, after = "") {
+  const out: Record<string, [number, number]> = {};
+  for (const [key, e] of Object.entries(log)) {
+    if (key.slice(0, 10) <= after || e.status === "cancelled") continue;
+    const t = (out[e.subjectId] ??= [0, 0]);
+    if (e.status === "present") t[0] += e.weight;
+    t[1] += e.weight;
+  }
+  return out;
 }

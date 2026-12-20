@@ -20,8 +20,11 @@ export function FileDrop({ kind, onParsed }: { kind: "calendar" | "timetable"; o
     fd.append("note", note);
     try {
       const res = await fetch("/api/parse", { method: "POST", body: fd });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error ?? "Upload failed");
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json) {
+        const error = json && typeof json.error === "string" ? json.error : "Upload failed";
+        throw new Error(error);
+      }
       onParsed(json.data);
       setState("done");
       setMsg(`Read ${file.name}. Check the details below.`);

@@ -1,7 +1,8 @@
 import {
   DEFAULT_PERIODS,
-  type AcademicCalendar, type ParsedCalendar, type ParsedTimetable, type Period, type SlotKind, type Weekday,
+  type AcademicCalendar, type LogMap, type MarkStatus, type ParsedCalendar, type ParsedTimetable, type Period, type Slot, type SlotKind, type Weekday,
 } from "./types";
+import type { SetupFile } from "./store";
 
 type Obj = Record<string, unknown>;
 const obj = (v: unknown): Obj => (v && typeof v === "object" ? (v as Obj) : {});
@@ -61,6 +62,7 @@ export function normalizeAcademic(raw: unknown): AcademicCalendar {
       start: isDate(t.start) ? t.start : "",
       end: isDate(t.end) ? t.end : "",
       periods: toPeriods(t.periods),
+      ...(isDate(t.countedUpTo) ? { countedUpTo: t.countedUpTo } : {}),
     })),
     ...lists(r),
   };
@@ -82,4 +84,38 @@ export function normalizeTimetable(raw: unknown): ParsedTimetable {
         kind: KINDS.includes(s.kind as SlotKind) ? (s.kind as SlotKind) : "lecture",
       })),
   };
+}
+
+const STATUSES: MarkStatus[] = ["present", "absent", "cancelled"];
+const num = (v: unknown, min = 0) =>
+  typeof v === "number" && Number.isFinite(v) ? Math.max(min, Math.floor(v)) : min;
+
+export function normalizeSetup(raw: unknown): SetupFile {
+  const r = obj(raw);
+  const calendar = normalizeAcademic(r.calendar);
+  if (r.version !== 2 || !calendar.terms.length) throw new Error("Invalid setup file");
+  const termIds = new Set(calendar.terms.map((t) => t.id));
+  const subjects = arr(r.subjects)
+    .filter((s) => str(s.id) && str(s.name) && termIds.has(str(s.termId)))
+    .map((s) => ({
+      id: str(s.id), termId: str(s.termId), name: str(s.name), code: str(s.code) || undefined,
+      attended: num(s.attended), conducted: num(s.conducted),
+    }));
+  const ids = new Set(subjects.map((s) => s.id));
+  const slots: Slot[] = arr(r.slots)
+    .filter((s) => str(s.id) && ids.has(str(s.subjectId)) && isDay(s.day) && time(s.start) && time(s.end))
+    .map((s) => ({
+      id: str(s.id), subjectId: str(s.subjectId), day: s.day as Weekday,
+      start: time(s.start), end: time(s.end),
+      kind: KINDS.includes(s.kind as SlotKind) ? (s.kind as SlotKind) : "lecture",
+      weight: num(s.weight, 1),
+    }));
+  const log: LogMap = {};
+  for (const [key, v] of Object.entries(obj(r.log))) {
+    const e = obj(v);
+    if (STATUSES.includes(e.status as MarkStatus) && ids.has(str(e.subjectId)))
+      log[key] = { status: e.status as MarkStatus, weight: num(e.weight, 1), subjectId: str(e.subjectId) };
+  }
+  const target = typeof r.target === "number" && r.target >= 50 && r.target <= 95 ? r.target : undefined;
+  return { version: 2, calendar, subjects, slots, log, target };
 }
