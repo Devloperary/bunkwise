@@ -10,8 +10,6 @@ import { BrandMark } from "@/components/brand-mark";
 const LINKS = [
   { label: "Home", href: "/#home", section: "home" },
   { label: "Features", href: "/#features", section: "features" },
-  { label: "How it works", href: "/#how", section: "how" },
-  { label: "FAQ", href: "/#faq", section: "faq" },
   { label: "Dashboard", href: "/dashboard" },
   { label: "Setup", href: "/setup" },
 ];
